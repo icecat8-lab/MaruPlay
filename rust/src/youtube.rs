@@ -3,12 +3,19 @@
 //! RustyPipe models are read through `serde_json::Value`, so the JSON handed to
 //! Kotlin stays small and stable whatever RustyPipe adds to its structs.
 
-use crate::net::runtime;
-use rustypipe::client::RustyPipe;
+use crate::net::{http, runtime};
+use rustypipe::client::{ClientType, RustyPipe};
 use rustypipe::model::VideoItem;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+use std::time::Duration;
+use tokio::time::timeout;
+
+/// Without a PO-token generator RustyPipe itself only uses iOS and TV. Android is a last resort.
+const CLIENT_ORDER: [ClientType; 3] = [ClientType::Ios, ClientType::Tv, ClientType::Android];
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 const FIREFOX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0";
 const ANDROID_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
@@ -93,7 +100,8 @@ fn search_item(v: &Value) -> Option<Value> {
 
 pub fn search(query: &str) -> Result<Value, String> {
     let result = runtime()
-        .block_on(client().query().search::<VideoItem, _>(query))
+        .block_on(timeout(SEARCH_TIMEOUT, client().query().search::<VideoItem, _>(query)))
+        .map_err(|_| "ค้นหาช้าเกินไป ลองใหม่อีกครั้ง".to_string())?
         .map_err(|e| e.to_string())?;
     let items = result
         .items
@@ -169,9 +177,13 @@ fn best_audio(streams: Option<&Value>) -> Option<String> {
         .map(|s| text(s, "url").to_string())
 }
 
-/// Stream URLs of some clients are only served to that client's own User-Agent.
-fn user_agent(client_type: &str) -> &'static str {
-    let c = client_type.to_lowercase();
+/// Stream URLs carry the client that minted them (`c=IOS`, `c=ANDROID`, ...) and are only
+/// served to that client's own User-Agent. The URL is the most reliable source of that client.
+fn user_agent(stream_url: &str, client_type: &str) -> &'static str {
+    let from_url = stream_url
+        .split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix("c="));
+    let c = from_url.unwrap_or(client_type).to_lowercase();
     if c.contains("vr") {
         VR_UA
     } else if c.contains("ios") {
@@ -189,13 +201,8 @@ fn pairs(list: Vec<(i64, String)>) -> Value {
     Value::Array(list.into_iter().map(|(h, u)| json!([h, u])).collect())
 }
 
-pub fn resolve(input: &str) -> Result<Value, String> {
-    let id = video_id(input).ok_or("ลิงก์ YouTube ไม่ถูกต้อง")?;
-    let player = runtime()
-        .block_on(client().query().player(&id))
-        .map_err(|e| e.to_string())?;
-    let v = serde_json::to_value(&player).map_err(|e| e.to_string())?;
-
+/// Builds the JSON handed to Kotlin from a serialized `VideoPlayer`.
+fn describe(v: &Value, id: &str) -> Result<Value, String> {
     let video_only = per_height(v.get("video_only_streams"));
     let muxed = per_height(v.get("video_streams"));
     let audio = best_audio(v.get("audio_streams"));
@@ -207,14 +214,25 @@ pub fn resolve(input: &str) -> Result<Value, String> {
         return Err("ไม่พบสตรีมที่เล่นได้".to_string());
     }
 
+    let sample = audio
+        .as_deref()
+        .or_else(|| video_only.last().map(|(_, u)| u.as_str()))
+        .or_else(|| muxed.last().map(|(_, u)| u.as_str()))
+        .or(hls)
+        .unwrap_or("");
+    let agent = user_agent(sample, text(v, "client_type"));
+
     let details = v.get("details").unwrap_or(&Value::Null);
+    let title = Some(text(details, "name"))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| text(details, "title"));
     let mut out = Map::new();
     out.insert("id".into(), json!(id));
-    out.insert("title".into(), json!(text(details, "name")));
+    out.insert("title".into(), json!(title));
     out.insert("uploader".into(), json!(text(details, "channel_name")));
     out.insert("duration".into(), json!(int(details, "duration", 0)));
     out.insert("thumb".into(), json!(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")));
-    out.insert("userAgent".into(), json!(user_agent(text(&v, "client_type"))));
+    out.insert("userAgent".into(), json!(agent));
     out.insert("videoOnly".into(), pairs(video_only));
     out.insert("muxed".into(), pairs(muxed));
     if let Some(a) = audio {
@@ -224,6 +242,67 @@ pub fn resolve(input: &str) -> Result<Value, String> {
         out.insert("hls".into(), json!(h));
     }
     Ok(Value::Object(out))
+}
+
+/// Requests the first bytes of a stream. A client whose URLs YouTube rejects (403) is skipped
+/// here instead of leaving the player stuck on a stream that never loads.
+async fn probe(resolved: &Value) -> Result<(), String> {
+    let url = resolved
+        .get("audio")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            resolved
+                .get("muxed")
+                .and_then(Value::as_array)
+                .and_then(|m| m.last())
+                .and_then(|p| p.get(1))
+                .and_then(Value::as_str)
+        });
+    let Some(url) = url else {
+        return Ok(()); // HLS only: nothing to probe
+    };
+    let status = http()
+        .get(url)
+        .header("User-Agent", text(resolved, "userAgent"))
+        .header("Range", "bytes=0-")
+        .send()
+        .await
+        .map_err(|e| format!("เชื่อมต่อสตรีมไม่ได้ ({e})"))?
+        .status();
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(format!("YouTube ปฏิเสธ ({status})"))
+    }
+}
+
+async fn resolve_with(id: &str, client_type: ClientType) -> Result<Value, String> {
+    let player = timeout(CLIENT_TIMEOUT, client().query().player_from_client(id, client_type))
+        .await
+        .map_err(|_| "หมดเวลา".to_string())?
+        .map_err(|e| e.to_string())?;
+    let value = serde_json::to_value(&player).map_err(|e| e.to_string())?;
+    let resolved = describe(&value, id)?;
+    probe(&resolved).await?;
+    Ok(resolved)
+}
+
+/// Tries the clients in order and returns the first one whose streams actually respond.
+/// `skip` drops that many clients from the front (the player calls again with `skip + 1`
+/// when YouTube rejects the streams of a client). Every step has a timeout.
+pub fn resolve(input: &str, skip: usize) -> Result<Value, String> {
+    let id = video_id(input).ok_or("ลิงก์ YouTube ไม่ถูกต้อง")?;
+    let mut errors = Vec::new();
+    for client_type in CLIENT_ORDER.into_iter().skip(skip) {
+        match runtime().block_on(resolve_with(&id, client_type)) {
+            Ok(v) => return Ok(v),
+            Err(e) => errors.push(format!("{client_type:?}: {e}")),
+        }
+    }
+    if errors.is_empty() {
+        errors.push("YouTube ปฏิเสธสตรีมของทุกไคลเอนต์".to_string());
+    }
+    Err(errors.join(" | "))
 }
 
 #[cfg(test)]
@@ -238,6 +317,14 @@ mod tests {
         assert_eq!(video_id("https://youtu.be/dQw4w9WgXcQ?si=x").as_deref(), Some(id));
         assert_eq!(video_id("https://www.youtube.com/shorts/dQw4w9WgXcQ").as_deref(), Some(id));
         assert_eq!(video_id("https://example.com/"), None);
+    }
+
+    #[test]
+    fn user_agent_follows_the_stream_client() {
+        assert_eq!(user_agent("https://a.googlevideo.com/videoplayback?id=1&c=IOS&n=2", ""), IOS_UA);
+        assert_eq!(user_agent("https://a.googlevideo.com/videoplayback?c=ANDROID_VR", ""), VR_UA);
+        assert_eq!(user_agent("https://a.googlevideo.com/videoplayback?c=WEB", "ios"), FIREFOX_UA);
+        assert_eq!(user_agent("https://a.googlevideo.com/videoplayback?id=1", "ios"), IOS_UA);
     }
 
     #[test]

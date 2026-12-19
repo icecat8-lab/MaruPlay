@@ -54,7 +54,7 @@ private val ChipBg = Color(0xFF272727)
 
 @Composable
 fun AppRoot(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
-    BackHandler(enabled = vm.showPlayer && !inPip) { vm.showPlayer = false }
+    BackHandler(enabled = vm.showPlayer && !inPip) { vm.minimize() }
     BackHandler(enabled = !vm.showPlayer && vm.tab != 0) { vm.tab = 0 }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (!inPip) MainShell(vm)
@@ -413,18 +413,21 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
             if (!inPip) {
                 PlayerControls(
                     player, Modifier.fillMaxSize(),
-                    onMinimize = { vm.showPlayer = false }, onPip = onPip
+                    onMinimize = { vm.minimize() }, onPip = onPip
                 )
             }
-            if (vm.resolving) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center), color = Brand)
-            }
-            vm.playError?.let {
-                Text(
-                    it, color = Color.White, fontSize = 13.sp, textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp)
-                        .clip(RoundedCornerShape(8.dp)).background(Color(0xCC000000)).padding(12.dp)
-                )
+            if (vm.resolving) ResolvingIndicator(Modifier.align(Alignment.Center))
+            val failure = vm.playError
+            if (failure != null && !vm.resolving) {
+                Column(
+                    Modifier.align(Alignment.Center).padding(24.dp)
+                        .clip(RoundedCornerShape(8.dp)).background(Color(0xCC000000)).padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(failure, color = Color.White, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = { vm.retry() }) { Text("ลองอีกครั้ง") }
+                }
             }
         }
         if (!full) {
@@ -438,9 +441,6 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
                     vm.now?.uploader ?: "", fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                vm.error?.let {
-                    Text(it, color = Brand, modifier = Modifier.padding(top = 8.dp))
-                }
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     var menu by remember { mutableStateOf(false) }
@@ -469,6 +469,22 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+fun ResolvingIndicator(modifier: Modifier) {
+    var seconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            seconds++
+        }
+    }
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        CircularProgressIndicator(color = Brand)
+        Spacer(Modifier.height(10.dp))
+        Text("กำลังดึงสตรีมจาก YouTube… ${seconds}s", fontSize = 13.sp, color = Color.White)
     }
 }
 

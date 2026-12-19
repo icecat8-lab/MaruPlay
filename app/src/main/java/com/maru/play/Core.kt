@@ -11,6 +11,9 @@ class CoreException(message: String) : Exception(message)
  * All calls block: invoke them from Dispatchers.IO.
  */
 object Core {
+    /** Number of YouTube clients the core tries in turn (keep in sync with CLIENT_ORDER in Rust). */
+    const val CLIENT_COUNT = 3
+
     init {
         System.loadLibrary("maruplay_core")
     }
@@ -22,7 +25,7 @@ object Core {
     private external fun nativeRecent(limit: Int): String
     private external fun nativeClear()
     private external fun nativeSearch(query: String): String
-    private external fun nativeResolve(input: String): String
+    private external fun nativeResolve(input: String, skip: Int): String
     private external fun nativeLoadSegments(videoId: String)
     private external fun nativeClearSegments()
     private external fun nativeSetSponsorBlock(enabled: Boolean)
@@ -34,8 +37,9 @@ object Core {
     fun search(query: String): List<VideoItem> =
         items(unwrap(nativeSearch(query)).getJSONArray("ok")).distinctBy { it.url }
 
-    fun resolve(input: String): Resolved {
-        val o = unwrap(nativeResolve(input)).getJSONObject("ok")
+    /** `skip` leaves out that many of the Rust core's YouTube clients (see CLIENT_COUNT). */
+    fun resolve(input: String, skip: Int = 0): Resolved {
+        val o = unwrap(nativeResolve(input, skip)).getJSONObject("ok")
         return Resolved(
             id = o.getString("id"),
             title = o.optString("title"),

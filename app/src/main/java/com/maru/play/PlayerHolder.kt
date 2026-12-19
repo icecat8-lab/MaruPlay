@@ -10,6 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
@@ -64,10 +65,7 @@ object PlayerHolder {
         player = null
     }
 
-    fun load(
-        ctx: Context, r: Resolved, height: Int,
-        startMs: Long = 0, preferMuxed: Boolean = false
-    ) {
+    fun load(ctx: Context, r: Resolved, height: Int, startMs: Long = 0) {
         val meta = MediaMetadata.Builder()
             .setTitle(r.title)
             .setArtist(r.uploader)
@@ -81,11 +79,16 @@ object PlayerHolder {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
-        val progressive = ProgressiveMediaSource.Factory(http)
+        // googlevideo answers open-ended requests of some clients with 403 unless they carry a
+        // Range header, so the first request of every stream asks for "bytes=0-" explicitly.
+        val ranged = ResolvingDataSource.Factory(http) { spec ->
+            if (spec.position == 0L && spec.length == C.LENGTH_UNSET.toLong()) {
+                spec.withAdditionalHeaders(mapOf("Range" to "bytes=0-"))
+            } else spec
+        }
+        val progressive = ProgressiveMediaSource.Factory(ranged)
 
         val source: MediaSource = when {
-            preferMuxed && r.muxed.isNotEmpty() ->
-                progressive.createMediaSource(item(r.closest(r.muxed, height)))
             r.videoOnly.isNotEmpty() && r.audio != null ->
                 MergingMediaSource(
                     progressive.createMediaSource(item(r.closest(r.videoOnly, height))),

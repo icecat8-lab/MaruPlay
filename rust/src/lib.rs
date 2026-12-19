@@ -136,10 +136,11 @@ pub extern "system" fn Java_com_maru_play_Core_nativeResolve(
     mut env: JNIEnv,
     _this: JObject,
     input: JString,
+    skip: jint,
 ) -> jstring {
     let input = read(&mut env, &input);
     let out = guard(envelope(Err("internal error".into())), || {
-        envelope(youtube::resolve(&input))
+        envelope(youtube::resolve(&input, skip.max(0) as usize))
     });
     reply(&mut env, out)
 }

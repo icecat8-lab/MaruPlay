@@ -13,7 +13,9 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,16 +43,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var playError by mutableStateOf<String?>(null)
 
     private var nowUrl: String? = null
-    private var triedMuxed = false
+    private var openJob: Job? = null
+    private var lastUrl: String? = null
+    private var lastItem: VideoItem? = null
+    private var clientSkip = 0
     private val controller: ListenableFuture<MediaController>
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
-            val r = now ?: return
-            if (!triedMuxed && r.muxed.isNotEmpty()) {
-                triedMuxed = true
-                val pos = PlayerHolder.get(getApplication()).currentPosition
-                PlayerHolder.load(getApplication(), r, 360, pos, preferMuxed = true)
+            // YouTube rejected this client's stream URLs: resolve again with the next client.
+            val url = lastUrl
+            if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                url != null && clientSkip + 1 < Core.CLIENT_COUNT
+            ) {
+                open(url, lastItem, clientSkip + 1, PlayerHolder.get(getApplication()).currentPosition)
                 return
             }
             playError = "เล่นไม่ได้ (${error.errorCodeName})" +
@@ -106,17 +112,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun open(url: String, item: VideoItem? = null) {
+    fun open(url: String, item: VideoItem? = null, skip: Int = 0, startMs: Long = 0) {
+        openJob?.cancel()
+        lastUrl = url; lastItem = item; clientSkip = skip
         showPlayer = true
-        resolving = true; error = null; playError = null
-        triedMuxed = false
-        viewModelScope.launch {
+        resolving = true; playError = null
+        openJob = viewModelScope.launch {
             try {
-                val r = withContext(Dispatchers.IO) { Core.resolve(url) }
+                val resolved = withContext(Dispatchers.IO) { Core.resolve(url, skip) }
+                val r = if (resolved.title.isEmpty() && item != null) {
+                    resolved.copy(title = item.title, uploader = resolved.uploader.ifEmpty { item.uploader })
+                } else resolved
                 now = r
                 val hs = r.heights
                 height = hs.filter { it <= 720 }.maxOrNull() ?: hs.maxOrNull() ?: 0
-                PlayerHolder.load(getApplication(), r, height)
+                PlayerHolder.load(getApplication(), r, height, startMs)
 
                 val canon = "https://www.youtube.com/watch?v=${r.id}"
                 nowUrl = canon
@@ -127,18 +137,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { Core.recordPlay(entry) }
                 refreshTop()
                 launch(Dispatchers.IO) { Core.loadSegments(r.id) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                error = "เปิดวิดีโอไม่สำเร็จ: ${e.message ?: e.javaClass.simpleName}"
+                playError = e.message ?: e.javaClass.simpleName
             } finally {
-                resolving = false
+                if (isActive) resolving = false
             }
+        }
+    }
+
+    fun retry() {
+        lastUrl?.let { open(it, lastItem) }
+    }
+
+    /** Hides the player; a video that is still being resolved is abandoned. */
+    fun minimize() {
+        showPlayer = false
+        if (resolving) {
+            openJob?.cancel()
+            resolving = false
         }
     }
 
     fun setQuality(h: Int) {
         val r = now ?: return
         height = h
-        triedMuxed = false
         val pos = PlayerHolder.get(getApplication()).currentPosition
         PlayerHolder.load(getApplication(), r, h, pos)
     }
