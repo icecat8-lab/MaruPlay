@@ -1,0 +1,24 @@
+[1mdiff --git a/.github/workflows/build.yml b/.github/workflows/build.yml[m
+[1mindex 099493a..5db6269 100644[m
+[1m--- a/.github/workflows/build.yml[m
+[1m+++ b/.github/workflows/build.yml[m
+[36m@@ -1,8 +1,6 @@[m
+[31m-name: Build MaruPlay APK[m
+[32m+[m[32mname: Build MaruPlay[m
+ [m
+ on:[m
+[31m-  push:[m
+[31m-    branches: [ main ][m
+   workflow_dispatch:[m
+ [m
+ jobs:[m
+[1mdiff --git a/README.md b/README.md[m
+[1mindex a8895e7..d75f942 100644[m
+[1m--- a/README.md[m
+[1m+++ b/README.md[m
+[36m@@ -4,5 +4,3 @@[m [mYouTube client for Android: background play, PiP, AMOLED black theme, SponsorBlo[m
+ [m
+ Stack (Dec 2026): AGP 9.5.1 · Gradle 9.9.0 · Kotlin 2.4.21 · compileSdk 37 / targetSdk 36 ·[m
+ Compose BOM 2026.09.00 (Material 3) · Media3 1.11.1 · NewPipeExtractor v0.27.1 · Coil 3 · OkHttp 5[m
+[31m-[m
+[31m-Build: push to `main` → GitHub Actions → download the APK from the run's Artifacts.[m

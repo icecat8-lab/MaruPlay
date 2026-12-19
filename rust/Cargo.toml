@@ -13,6 +13,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# RustyPipe embeds QuickJS (via rquickjs). No pre-generated bindings exist for Android,
+# so generate them at build time.
+rquickjs-sys = { version = "0.9", features = ["bindgen"] }
 
 [profile.release]
 opt-level = "s"

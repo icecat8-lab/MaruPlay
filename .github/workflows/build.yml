@@ -29,6 +29,9 @@ jobs:
         with:
           tool: cargo-ndk
 
+      - name: Install libclang (bindgen for QuickJS)
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
       - name: Build Rust core
         working-directory: rust
         env:
