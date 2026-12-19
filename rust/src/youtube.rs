@@ -1,0 +1,253 @@
+//! YouTube search and stream resolution (RustyPipe) plus stream selection.
+//!
+//! RustyPipe models are read through `serde_json::Value`, so the JSON handed to
+//! Kotlin stays small and stable whatever RustyPipe adds to its structs.
+
+use crate::net::runtime;
+use rustypipe::client::RustyPipe;
+use rustypipe::model::VideoItem;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+const FIREFOX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0";
+const ANDROID_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
+const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+const TV_UA: &str = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version";
+
+fn client() -> &'static RustyPipe {
+    static RP: OnceLock<RustyPipe> = OnceLock::new();
+    RP.get_or_init(|| runtime().block_on(async { RustyPipe::new() }))
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn int(v: &Value, key: &str, default: i64) -> i64 {
+    v.get(key).and_then(Value::as_i64).unwrap_or(default)
+}
+
+fn watch_url(id: &str) -> String {
+    format!("https://www.youtube.com/watch?v={id}")
+}
+
+fn best_thumb(thumbs: Option<&Value>) -> String {
+    thumbs
+        .and_then(Value::as_array)
+        .and_then(|a| a.iter().max_by_key(|t| int(t, "width", 0)))
+        .map(|t| text(t, "url").to_string())
+        .unwrap_or_default()
+}
+
+/// Extracts the 11-character video id from a URL (or a bare id).
+pub fn video_id(input: &str) -> Option<String> {
+    let is_id = |t: &str| {
+        t.len() == 11 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let s = input.trim();
+    if is_id(s) {
+        return Some(s.to_string());
+    }
+    let url = s.split('#').next().unwrap_or(s);
+    if let Some(query) = url.split('?').nth(1) {
+        for pair in query.split('&') {
+            if let Some(v) = pair.strip_prefix("v=") {
+                let id: String = v.chars().take(11).collect();
+                if is_id(&id) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    ["youtu.be/", "/shorts/", "/embed/", "/live/"].iter().find_map(|marker| {
+        let rest = url.split(marker).nth(1)?;
+        let id: String = rest.chars().take(11).collect();
+        is_id(&id).then_some(id)
+    })
+}
+
+// ------------------------------------------------------------------ search
+
+fn search_item(v: &Value) -> Option<Value> {
+    let id = v.get("id")?.as_str().filter(|s| !s.is_empty())?;
+    let channel = v.get("channel");
+    let mut thumb = best_thumb(v.get("thumbnail"));
+    if thumb.is_empty() {
+        thumb = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
+    }
+    Some(json!({
+        "url": watch_url(id),
+        "title": text(v, "name"),
+        "uploader": channel.map_or("", |c| text(c, "name")),
+        "duration": int(v, "duration", 0),
+        "views": int(v, "view_count", -1),
+        "thumb": thumb,
+        "avatar": best_thumb(channel.and_then(|c| c.get("avatar"))),
+        "date": text(v, "publish_date_txt"),
+    }))
+}
+
+pub fn search(query: &str) -> Result<Value, String> {
+    let result = runtime()
+        .block_on(client().query().search::<VideoItem, _>(query))
+        .map_err(|e| e.to_string())?;
+    let items = result
+        .items
+        .items
+        .iter()
+        .filter_map(|item| serde_json::to_value(item).ok())
+        .filter_map(|v| search_item(&v))
+        .collect();
+    Ok(Value::Array(items))
+}
+
+// ------------------------------------------------------------------ stream selection
+
+fn bitrate(s: &Value) -> i64 {
+    s.get("average_bitrate")
+        .and_then(Value::as_i64)
+        .filter(|b| *b > 0)
+        .unwrap_or_else(|| int(s, "bitrate", 0))
+}
+
+/// Lower is better: H.264 plays everywhere, VP9 mostly, AV1 only on newer hardware.
+fn video_rank(s: &Value) -> u8 {
+    let mime = text(s, "mime").to_lowercase();
+    if mime.contains("avc1") {
+        0
+    } else if mime.contains("vp9") || mime.contains("vp09") {
+        1
+    } else if mime.contains("av01") {
+        2
+    } else {
+        3
+    }
+}
+
+/// One URL per resolution (best codec, then highest bitrate), ascending by height.
+fn per_height(streams: Option<&Value>) -> Vec<(i64, String)> {
+    let mut best: BTreeMap<i64, (u8, i64, String)> = BTreeMap::new();
+    for s in streams.and_then(Value::as_array).into_iter().flatten() {
+        let (url, height) = (text(s, "url"), int(s, "height", 0));
+        if url.is_empty() || height <= 0 {
+            continue;
+        }
+        let (rank, rate) = (video_rank(s), bitrate(s));
+        let better = best
+            .get(&height)
+            .map_or(true, |(r, b, _)| rank < *r || (rank == *r && rate > *b));
+        if better {
+            best.insert(height, (rank, rate, url.to_string()));
+        }
+    }
+    best.into_iter().map(|(h, (_, _, url))| (h, url)).collect()
+}
+
+/// Best audio of the original (non-dubbed) track; AAC first, then highest bitrate.
+fn best_audio(streams: Option<&Value>) -> Option<String> {
+    let all: Vec<&Value> = streams
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|s| !text(s, "url").is_empty())
+        .collect();
+    let original = |s: &&Value| match s.get("track") {
+        Some(t) if t.is_object() => {
+            t.get("is_default").and_then(Value::as_bool).unwrap_or(false)
+                || text(t, "track_type").eq_ignore_ascii_case("original")
+        }
+        _ => true,
+    };
+    let originals: Vec<&Value> = all.iter().copied().filter(original).collect();
+    let pool = if originals.is_empty() { &all } else { &originals };
+    pool.iter()
+        .min_by_key(|s| (!text(s, "mime").contains("mp4a") as u8, -bitrate(s)))
+        .map(|s| text(s, "url").to_string())
+}
+
+/// Stream URLs of some clients are only served to that client's own User-Agent.
+fn user_agent(client_type: &str) -> &'static str {
+    let c = client_type.to_lowercase();
+    if c.contains("vr") {
+        VR_UA
+    } else if c.contains("ios") {
+        IOS_UA
+    } else if c.contains("android") {
+        ANDROID_UA
+    } else if c.starts_with("tv") {
+        TV_UA
+    } else {
+        FIREFOX_UA
+    }
+}
+
+fn pairs(list: Vec<(i64, String)>) -> Value {
+    Value::Array(list.into_iter().map(|(h, u)| json!([h, u])).collect())
+}
+
+pub fn resolve(input: &str) -> Result<Value, String> {
+    let id = video_id(input).ok_or("ลิงก์ YouTube ไม่ถูกต้อง")?;
+    let player = runtime()
+        .block_on(client().query().player(&id))
+        .map_err(|e| e.to_string())?;
+    let v = serde_json::to_value(&player).map_err(|e| e.to_string())?;
+
+    let video_only = per_height(v.get("video_only_streams"));
+    let muxed = per_height(v.get("video_streams"));
+    let audio = best_audio(v.get("audio_streams"));
+    let hls = v
+        .get("hls_manifest_url")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if hls.is_none() && muxed.is_empty() && (video_only.is_empty() || audio.is_none()) {
+        return Err("ไม่พบสตรีมที่เล่นได้".to_string());
+    }
+
+    let details = v.get("details").unwrap_or(&Value::Null);
+    let mut out = Map::new();
+    out.insert("id".into(), json!(id));
+    out.insert("title".into(), json!(text(details, "name")));
+    out.insert("uploader".into(), json!(text(details, "channel_name")));
+    out.insert("duration".into(), json!(int(details, "duration", 0)));
+    out.insert("thumb".into(), json!(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")));
+    out.insert("userAgent".into(), json!(user_agent(text(&v, "client_type"))));
+    out.insert("videoOnly".into(), pairs(video_only));
+    out.insert("muxed".into(), pairs(muxed));
+    if let Some(a) = audio {
+        out.insert("audio".into(), json!(a));
+    }
+    if let Some(h) = hls {
+        out.insert("hls".into(), json!(h));
+    }
+    Ok(Value::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_ids() {
+        let id = "dQw4w9WgXcQ";
+        assert_eq!(video_id(id).as_deref(), Some(id));
+        assert_eq!(video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5").as_deref(), Some(id));
+        assert_eq!(video_id("https://youtu.be/dQw4w9WgXcQ?si=x").as_deref(), Some(id));
+        assert_eq!(video_id("https://www.youtube.com/shorts/dQw4w9WgXcQ").as_deref(), Some(id));
+        assert_eq!(video_id("https://example.com/"), None);
+    }
+
+    #[test]
+    fn prefers_h264_per_height() {
+        let streams = json!([
+            {"url": "vp9", "height": 720, "mime": "video/webm; codecs=\"vp9\"", "average_bitrate": 900},
+            {"url": "avc", "height": 720, "mime": "video/mp4; codecs=\"avc1.4d401f\"", "average_bitrate": 600},
+            {"url": "low", "height": 360, "mime": "video/mp4; codecs=\"avc1.4d401e\"", "average_bitrate": 300}
+        ]);
+        let picked = per_height(Some(&streams));
+        assert_eq!(picked, vec![(360, "low".to_string()), (720, "avc".to_string())]);
+    }
+}

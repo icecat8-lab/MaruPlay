@@ -16,6 +16,26 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      # ---- Rust core (libmaruplay_core.so) ----
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build Rust core
+        working-directory: rust
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
+
+      # ---- Android app ----
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: 9.9.0

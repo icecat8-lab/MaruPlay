@@ -12,13 +12,17 @@ android {
         applicationId = "com.maru.play"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "2.0.0"
+        // The Rust core is built for 64-bit ARM only (all current phones).
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -26,7 +30,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-        isCoreLibraryDesugaringEnabled = true
     }
 
     buildFeatures { compose = true }
@@ -37,10 +40,7 @@ android {
     }
 
     packaging {
-        resources.excludes += setOf(
-            "META-INF/DEPENDENCIES", "META-INF/AL2.0", "META-INF/LGPL2.1",
-            "META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties"
-        )
+        resources.excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1")
     }
 }
 
@@ -55,14 +55,10 @@ dependencies {
 
     implementation("io.coil-kt.coil3:coil-compose:3.6.1")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.1")
-    implementation("com.squareup.okhttp3:okhttp:5.4.0")
 
     val media3 = "1.11.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-session:$media3")
     implementation("androidx.media3:media3-ui:$media3")
-
-    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }

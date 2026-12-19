@@ -6,7 +6,7 @@
 /build/
 /app/build/
 /captures/
-.externalNativeBuild/
-.cxx/
 *.jks
 *.keystore
+/rust/target/
+/app/src/main/jniLibs/

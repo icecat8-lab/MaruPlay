@@ -8,43 +8,32 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import kotlin.math.abs
 
 /** One ExoPlayer shared by the UI and the background PlaybackService. */
 object PlayerHolder {
     private var player: ExoPlayer? = null
     private val handler = Handler(Looper.getMainLooper())
 
-    @Volatile
-    var segments: List<Seg> = emptyList()
-
-    private val tick = object : Runnable {
+    /** Runs only while playing: asks the Rust core whether to skip a SponsorBlock segment. */
+    private val skipTick = object : Runnable {
         override fun run() {
             val p = player ?: return
-            if (p.isPlaying && segments.isNotEmpty()) {
-                val pos = p.currentPosition
-                segments.firstOrNull { pos >= it.startMs && pos < it.endMs - 400 }
-                    ?.let { p.seekTo(it.endMs) }
-            }
+            val target = Core.nativeSkipTarget(p.currentPosition)
+            if (target >= 0) p.seekTo(target)
             handler.postDelayed(this, 500)
         }
     }
 
-    private fun dataSourceFactory() = DefaultHttpDataSource.Factory()
-        .setUserAgent(DownloaderImpl.USER_AGENT)
-        .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(15_000)
-        .setReadTimeoutMs(15_000)
-
     fun get(ctx: Context): ExoPlayer {
         player?.let { return it }
-        val p = ExoPlayer.Builder(ctx.applicationContext)
+        return ExoPlayer.Builder(ctx.applicationContext)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -56,49 +45,62 @@ object PlayerHolder {
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
-        player = p
-        handler.post(tick)
-        return p
+            .also { p ->
+                p.addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        handler.removeCallbacks(skipTick)
+                        if (isPlaying) handler.post(skipTick)
+                    }
+                })
+                player = p
+            }
     }
 
     val isPlaying: Boolean get() = player?.isPlaying == true
 
     fun release() {
-        handler.removeCallbacks(tick)
+        handler.removeCallbacks(skipTick)
         player?.release()
         player = null
     }
 
-    fun load(ctx: Context, r: Resolved, height: Int, startMs: Long = 0) {
-        val p = get(ctx)
+    fun load(
+        ctx: Context, r: Resolved, height: Int,
+        startMs: Long = 0, preferMuxed: Boolean = false
+    ) {
         val meta = MediaMetadata.Builder()
             .setTitle(r.title)
             .setArtist(r.uploader)
-            .setArtworkUri(r.thumb?.let { Uri.parse(it) })
+            .setArtworkUri(r.thumb?.let(Uri::parse))
             .build()
         fun item(url: String) = MediaItem.Builder()
             .setUri(url).setMediaId(r.id).setMediaMetadata(meta).build()
 
-        val ds = dataSourceFactory()
-        val progressive = ProgressiveMediaSource.Factory(ds)
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(r.userAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(15_000)
+        val progressive = ProgressiveMediaSource.Factory(http)
 
         val source: MediaSource = when {
-            r.videoOnly.isNotEmpty() && r.audio != null -> {
-                val v = r.videoOnly.minByOrNull { abs(it.first - height) }!!.second
+            preferMuxed && r.muxed.isNotEmpty() ->
+                progressive.createMediaSource(item(r.closest(r.muxed, height)))
+            r.videoOnly.isNotEmpty() && r.audio != null ->
                 MergingMediaSource(
-                    progressive.createMediaSource(item(v)),
+                    progressive.createMediaSource(item(r.closest(r.videoOnly, height))),
                     progressive.createMediaSource(MediaItem.fromUri(r.audio))
                 )
-            }
-            r.muxed.isNotEmpty() -> {
-                val v = r.muxed.minByOrNull { abs(it.first - height) }!!.second
-                progressive.createMediaSource(item(v))
-            }
-            r.hls != null -> HlsMediaSource.Factory(ds).createMediaSource(item(r.hls))
-            else -> throw IllegalStateException("ไม่พบสตรีมที่เล่นได้")
+            r.muxed.isNotEmpty() ->
+                progressive.createMediaSource(item(r.closest(r.muxed, height)))
+            r.hls != null ->
+                HlsMediaSource.Factory(http).createMediaSource(item(r.hls))
+            else -> error("ไม่พบสตรีมที่เล่นได้")
         }
-        p.setMediaSource(source, startMs)
-        p.prepare()
-        p.playWhenReady = true
+        get(ctx).apply {
+            setMediaSource(source, startMs)
+            prepare()
+            playWhenReady = true
+        }
     }
 }
