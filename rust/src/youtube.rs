@@ -25,7 +25,11 @@ const TV_UA: &str = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version";
 
 fn client() -> &'static RustyPipe {
     static RP: OnceLock<RustyPipe> = OnceLock::new();
-    RP.get_or_init(|| runtime().block_on(async { RustyPipe::new() }))
+    RP.get_or_init(|| {
+        // Enter (not block on) the runtime: this can run inside async code too.
+        let _guard = runtime().enter();
+        RustyPipe::new()
+    })
 }
 
 // ------------------------------------------------------------------ helpers
@@ -99,8 +103,10 @@ fn search_item(v: &Value) -> Option<Value> {
 }
 
 pub fn search(query: &str) -> Result<Value, String> {
+    let rp = client();
+    // `timeout` must be created inside the runtime, hence the async block.
     let result = runtime()
-        .block_on(timeout(SEARCH_TIMEOUT, client().query().search::<VideoItem, _>(query)))
+        .block_on(async { timeout(SEARCH_TIMEOUT, rp.query().search::<VideoItem, _>(query)).await })
         .map_err(|_| "ค้นหาช้าเกินไป ลองใหม่อีกครั้ง".to_string())?
         .map_err(|e| e.to_string())?;
     let items = result

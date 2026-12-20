@@ -12,6 +12,7 @@ use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use serde_json::{json, Value};
+use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 // ------------------------------------------------------------------ JNI helpers
@@ -37,6 +38,22 @@ fn envelope(result: Result<Value, String>) -> String {
         Err(e) => json!({ "error": e }),
     }
     .to_string()
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Runs `f`; a panic becomes `{"error": "internal error: <message>"}` instead of crashing the app.
+fn guarded_envelope(f: impl FnOnce() -> Result<Value, String>) -> String {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(result) => envelope(result),
+        Err(payload) => envelope(Err(format!("internal error: {}", panic_message(&*payload)))),
+    }
 }
 
 fn entries_json(entries: Vec<store::Entry>) -> String {
@@ -125,9 +142,7 @@ pub extern "system" fn Java_com_maru_play_Core_nativeSearch(
     query: JString,
 ) -> jstring {
     let query = read(&mut env, &query);
-    let out = guard(envelope(Err("internal error".into())), || {
-        envelope(youtube::search(&query))
-    });
+    let out = guarded_envelope(|| youtube::search(&query));
     reply(&mut env, out)
 }
 
@@ -139,9 +154,7 @@ pub extern "system" fn Java_com_maru_play_Core_nativeResolve(
     skip: jint,
 ) -> jstring {
     let input = read(&mut env, &input);
-    let out = guard(envelope(Err("internal error".into())), || {
-        envelope(youtube::resolve(&input, skip.max(0) as usize))
-    });
+    let out = guarded_envelope(|| youtube::resolve(&input, skip.max(0) as usize));
     reply(&mut env, out)
 }
 
