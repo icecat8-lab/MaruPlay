@@ -5,7 +5,7 @@ Home = the videos you watch the most (ranked by watch count and watch time, foll
 
 ## Architecture
 
-- **Rust core** (`rust/`): YouTube search and stream resolution ([RustyPipe](https://codeberg.org/ThetaDev/rustypipe)),
+- **Rust core** (`rust/`): YouTube search and stream resolution ([Oxipipe](https://github.com/oxistream/oxipipe), a maintained fork of [RustyPipe](https://codeberg.org/ThetaDev/rustypipe)),
   stream selection (codec / resolution / original audio track), SponsorBlock fetch + skip logic,
   watch history and the most-watched ranking. Exposed through JNI (`com.maru.play.Core`).
 - **Kotlin / Compose** (`app/`): UI, Media3 player, MediaSession (background play, PiP) — the parts that

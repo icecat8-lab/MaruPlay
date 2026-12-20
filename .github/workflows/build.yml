@@ -38,6 +38,9 @@ jobs:
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
 
+      - name: Show locked YouTube library revision
+        run: grep -A3 -E '^name = "(oxipipe|rquickjs-sys)"' rust/Cargo.lock
+
       # ---- Android app ----
       - uses: gradle/actions/setup-gradle@v5
         with:

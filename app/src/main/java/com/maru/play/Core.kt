@@ -12,7 +12,7 @@ class CoreException(message: String) : Exception(message)
  */
 object Core {
     /** Number of YouTube clients the core tries in turn (keep in sync with CLIENT_ORDER in Rust). */
-    const val CLIENT_COUNT = 3
+    const val CLIENT_COUNT = 4
 
     init {
         System.loadLibrary("maruplay_core")

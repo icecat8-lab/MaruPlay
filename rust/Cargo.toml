@@ -8,14 +8,16 @@ crate-type = ["cdylib"]
 
 [dependencies]
 jni = "0.21"
-rustypipe = { version = "0.11", default-features = false, features = ["rustls-tls-webpki-roots"] }
+# Upstream RustyPipe (0.11.4, Apr 2025) can no longer read YouTube's current player JS.
+# Oxipipe is a maintained fork with the same API (see the build log for the locked revision).
+rustypipe = { package = "oxipipe", git = "https://github.com/oxistream/oxipipe", branch = "main", default-features = false, features = ["rustls-tls-webpki-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # RustyPipe embeds QuickJS (via rquickjs). No pre-generated bindings exist for Android,
-# so generate them at build time.
-rquickjs-sys = { version = "0.9", features = ["bindgen"] }
+# so generate them at build time. "*" joins whichever version RustyPipe itself uses.
+rquickjs-sys = { version = "*", features = ["bindgen"] }
 
 [profile.release]
 opt-level = "s"

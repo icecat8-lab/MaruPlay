@@ -12,8 +12,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::time::timeout;
 
-/// Without a PO-token generator RustyPipe itself only uses iOS and TV. Android is a last resort.
-const CLIENT_ORDER: [ClientType; 3] = [ClientType::Ios, ClientType::Tv, ClientType::Android];
+/// Player clients to try, in order, by their serde name in RustyPipe's `ClientType`.
+/// The stream probe in `resolve_with` drops clients whose streams YouTube rejects, and a name
+/// this RustyPipe version does not know is simply skipped.
+const CLIENT_ORDER: [&str; 4] = ["tv", "ios", "vision_os", "android"];
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -282,7 +284,9 @@ async fn probe(resolved: &Value) -> Result<(), String> {
     }
 }
 
-async fn resolve_with(id: &str, client_type: ClientType) -> Result<Value, String> {
+async fn resolve_with(id: &str, client_name: &str) -> Result<Value, String> {
+    let client_type: ClientType = serde_json::from_value(json!(client_name))
+        .map_err(|_| "ไม่รองรับในเวอร์ชันนี้".to_string())?;
     let player = timeout(CLIENT_TIMEOUT, client().query().player_from_client(id, client_type))
         .await
         .map_err(|_| "หมดเวลา".to_string())?
@@ -299,10 +303,10 @@ async fn resolve_with(id: &str, client_type: ClientType) -> Result<Value, String
 pub fn resolve(input: &str, skip: usize) -> Result<Value, String> {
     let id = video_id(input).ok_or("ลิงก์ YouTube ไม่ถูกต้อง")?;
     let mut errors = Vec::new();
-    for client_type in CLIENT_ORDER.into_iter().skip(skip) {
-        match runtime().block_on(resolve_with(&id, client_type)) {
+    for name in CLIENT_ORDER.into_iter().skip(skip) {
+        match runtime().block_on(resolve_with(&id, name)) {
             Ok(v) => return Ok(v),
-            Err(e) => errors.push(format!("{client_type:?}: {e}")),
+            Err(e) => errors.push(format!("{name}: {e}")),
         }
     }
     if errors.is_empty() {
