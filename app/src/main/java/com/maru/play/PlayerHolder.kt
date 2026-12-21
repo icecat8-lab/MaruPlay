@@ -59,10 +59,15 @@ object PlayerHolder {
 
     val isPlaying: Boolean get() = player?.isPlaying == true
 
-    fun release() {
-        handler.removeCallbacks(skipTick)
-        player?.release()
-        player = null
+    /**
+     * The picture is only decoded while the app is visible; in the background (or with the
+     * screen off) the audio keeps playing and no video is downloaded or decoded.
+     */
+    fun setVideoEnabled(enabled: Boolean) {
+        val p = player ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !enabled)
+            .build()
     }
 
     fun load(ctx: Context, r: Resolved, height: Int, startMs: Long = 0) {

@@ -63,9 +63,19 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    override fun onStart() {
+        super.onStart()
+        PlayerHolder.setVideoEnabled(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        PlayerHolder.setVideoEnabled(false)
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (vm.showPlayer && PlayerHolder.isPlaying) enterPip()
+        if (vm.autoPip && vm.showPlayer && PlayerHolder.isPlaying) enterPip()
     }
 
     override fun onPictureInPictureModeChanged(

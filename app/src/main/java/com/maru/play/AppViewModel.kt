@@ -41,6 +41,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var resolving by mutableStateOf(false)
     var height by mutableIntStateOf(0)
     var sponsorBlock by mutableStateOf(true)
+
+    private val prefs = app.getSharedPreferences("maruplay", android.content.Context.MODE_PRIVATE)
+
+    /** Floating picture-in-picture window when leaving the app; off = background audio only. */
+    var autoPip by mutableStateOf(prefs.getBoolean("auto_pip", false))
+        private set
     var playError by mutableStateOf<String?>(null)
 
     private var nowUrl: String? = null
@@ -182,6 +188,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearHistory() {
         Core.clearHistory()
         refreshTop()
+    }
+
+    fun setAutoPip(on: Boolean) {
+        autoPip = on
+        prefs.edit().putBoolean("auto_pip", on).apply()
     }
 
     fun toggleSponsorBlock(on: Boolean) {
