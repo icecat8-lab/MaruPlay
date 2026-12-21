@@ -445,8 +445,11 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     var menu by remember { mutableStateOf(false) }
                     Box {
-                        OutlinedButton(onClick = { menu = true }, enabled = vm.now != null) {
-                            Text(if (vm.height > 0) "${vm.height}p" else "คุณภาพ")
+                        OutlinedButton(
+                            onClick = { menu = true },
+                            enabled = vm.now?.heights?.isNotEmpty() == true
+                        ) {
+                            Text(if (vm.height > 0) "${vm.height}p" else "อัตโนมัติ")
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             (vm.now?.heights ?: emptyList()).reversed().forEach { h ->

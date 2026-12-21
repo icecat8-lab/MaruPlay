@@ -12,10 +12,11 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::time::timeout;
 
-/// Player clients to try, in order, by their serde name in RustyPipe's `ClientType`.
-/// The stream probe in `resolve_with` drops clients whose streams YouTube rejects, and a name
-/// this RustyPipe version does not know is simply skipped.
-const CLIENT_ORDER: [&str; 4] = ["tv", "ios", "vision_os", "android"];
+/// Player clients to try, in order, by their serde name in `ClientType`. `android_vr` serves
+/// plain files without a PO token; iOS serves an HLS manifest without one. A name this
+/// library version does not know is skipped, and the stream probe drops clients whose
+/// streams YouTube rejects.
+const CLIENT_ORDER: [&str; 4] = ["android_vr", "ios", "tv", "vision_os"];
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -185,13 +186,21 @@ fn best_audio(streams: Option<&Value>) -> Option<String> {
         .map(|s| text(s, "url").to_string())
 }
 
+fn query_param<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+    url.split(['?', '&'])
+        .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v))
+}
+
+/// For error messages: which client minted a stream URL and whether it carries a PO token.
+fn url_info(url: &str) -> String {
+    let pot = if query_param(url, "pot").is_some() { "yes" } else { "no" };
+    format!("c={} pot={pot}", query_param(url, "c").unwrap_or("?"))
+}
+
 /// Stream URLs carry the client that minted them (`c=IOS`, `c=ANDROID`, ...) and are only
 /// served to that client's own User-Agent. The URL is the most reliable source of that client.
 fn user_agent(stream_url: &str, client_type: &str) -> &'static str {
-    let from_url = stream_url
-        .split(['?', '&'])
-        .find_map(|kv| kv.strip_prefix("c="));
-    let c = from_url.unwrap_or(client_type).to_lowercase();
+    let c = query_param(stream_url, "c").unwrap_or(client_type).to_lowercase();
     if c.contains("vr") {
         VR_UA
     } else if c.contains("ios") {
@@ -209,11 +218,25 @@ fn pairs(list: Vec<(i64, String)>) -> Value {
     Value::Array(list.into_iter().map(|(h, u)| json!([h, u])).collect())
 }
 
+/// Which streams of a `VideoPlayer` to hand to the app.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// Progressive files: best quality, but most clients need a PO token for them now.
+    Progressive,
+    /// The HLS manifest only: iOS-style HLS needs no PO token at this time.
+    Hls,
+}
+
 /// Builds the JSON handed to Kotlin from a serialized `VideoPlayer`.
-fn describe(v: &Value, id: &str) -> Result<Value, String> {
-    let video_only = per_height(v.get("video_only_streams"));
-    let muxed = per_height(v.get("video_streams"));
-    let audio = best_audio(v.get("audio_streams"));
+fn describe(v: &Value, id: &str, mode: Mode) -> Result<Value, String> {
+    let (video_only, muxed, audio) = match mode {
+        Mode::Progressive => (
+            per_height(v.get("video_only_streams")),
+            per_height(v.get("video_streams")),
+            best_audio(v.get("audio_streams")),
+        ),
+        Mode::Hls => (Vec::new(), Vec::new(), None),
+    };
     let hls = v
         .get("hls_manifest_url")
         .and_then(Value::as_str)
@@ -252,26 +275,11 @@ fn describe(v: &Value, id: &str) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
-/// Requests the first bytes of a stream. A client whose URLs YouTube rejects (403) is skipped
-/// here instead of leaving the player stuck on a stream that never loads.
-async fn probe(resolved: &Value) -> Result<(), String> {
-    let url = resolved
-        .get("audio")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            resolved
-                .get("muxed")
-                .and_then(Value::as_array)
-                .and_then(|m| m.last())
-                .and_then(|p| p.get(1))
-                .and_then(Value::as_str)
-        });
-    let Some(url) = url else {
-        return Ok(()); // HLS only: nothing to probe
-    };
+/// Requests the first bytes of a progressive stream, the way the player will.
+async fn probe_stream(url: &str, user_agent: &str) -> Result<(), String> {
     let status = http()
         .get(url)
-        .header("User-Agent", text(resolved, "userAgent"))
+        .header("User-Agent", user_agent)
         .header("Range", "bytes=0-")
         .send()
         .await
@@ -280,7 +288,46 @@ async fn probe(resolved: &Value) -> Result<(), String> {
     if status.is_success() {
         Ok(())
     } else {
-        Err(format!("YouTube ปฏิเสธ ({status})"))
+        Err(format!("YouTube ปฏิเสธ ({status}; {})", url_info(url)))
+    }
+}
+
+/// Fetches an HLS master playlist and checks that it really is one.
+async fn probe_hls(url: &str, user_agent: &str) -> Result<(), String> {
+    let resp = http()
+        .get(url)
+        .header("User-Agent", user_agent)
+        .send()
+        .await
+        .map_err(|e| format!("เชื่อมต่อ HLS ไม่ได้ ({e})"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("YouTube ปฏิเสธ ({status})"));
+    }
+    let body = resp.text().await.map_err(|e| e.to_string())?;
+    if body.trim_start().starts_with("#EXTM3U") {
+        Ok(())
+    } else {
+        Err("รายการเล่น HLS ไม่ถูกต้อง".to_string())
+    }
+}
+
+/// A client whose URLs YouTube rejects (403) is dropped here instead of leaving the player
+/// stuck on a stream that never loads.
+async fn probe(resolved: &Value) -> Result<(), String> {
+    let agent = text(resolved, "userAgent");
+    let progressive = resolved.get("audio").and_then(Value::as_str).or_else(|| {
+        resolved
+            .get("muxed")
+            .and_then(Value::as_array)
+            .and_then(|m| m.last())
+            .and_then(|p| p.get(1))
+            .and_then(Value::as_str)
+    });
+    match (progressive, resolved.get("hls").and_then(Value::as_str)) {
+        (Some(url), _) => probe_stream(url, agent).await,
+        (None, Some(hls)) => probe_hls(hls, agent).await,
+        (None, None) => Ok(()),
     }
 }
 
@@ -292,9 +339,22 @@ async fn resolve_with(id: &str, client_name: &str) -> Result<Value, String> {
         .map_err(|_| "หมดเวลา".to_string())?
         .map_err(|e| e.to_string())?;
     let value = serde_json::to_value(&player).map_err(|e| e.to_string())?;
-    let resolved = describe(&value, id)?;
-    probe(&resolved).await?;
-    Ok(resolved)
+
+    let mut failures = Vec::new();
+    for (mode, label) in [(Mode::Progressive, "mp4"), (Mode::Hls, "hls")] {
+        let candidate = match describe(&value, id, mode) {
+            Ok(c) => c,
+            Err(e) => {
+                failures.push(format!("{label} {e}"));
+                continue;
+            }
+        };
+        match probe(&candidate).await {
+            Ok(()) => return Ok(candidate),
+            Err(e) => failures.push(format!("{label} {e}")),
+        }
+    }
+    Err(failures.join("; "))
 }
 
 /// Tries the clients in order and returns the first one whose streams actually respond.
@@ -335,6 +395,14 @@ mod tests {
         assert_eq!(user_agent("https://a.googlevideo.com/videoplayback?c=ANDROID_VR", ""), VR_UA);
         assert_eq!(user_agent("https://a.googlevideo.com/videoplayback?c=WEB", "ios"), FIREFOX_UA);
         assert_eq!(user_agent("https://a.googlevideo.com/videoplayback?id=1", "ios"), IOS_UA);
+    }
+
+    #[test]
+    fn reads_query_params() {
+        let url = "https://a.googlevideo.com/videoplayback?id=1&c=IOS&pot=abc";
+        assert_eq!(query_param(url, "c"), Some("IOS"));
+        assert_eq!(query_param(url, "p"), None);
+        assert_eq!(url_info(url), "c=IOS pot=yes");
     }
 
     #[test]
