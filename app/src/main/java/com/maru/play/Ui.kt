@@ -393,6 +393,14 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
             c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         } else c.show(WindowInsetsCompat.Type.systemBars())
     }
+    // Leaving the player in landscape must not leave the system bars hidden.
+    DisposableEffect(Unit) {
+        onDispose {
+            (view.context as? Activity)?.window?.let { w ->
+                WindowCompat.getInsetsController(w, w.decorView).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Box(

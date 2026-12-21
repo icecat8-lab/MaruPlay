@@ -7,6 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 const MAX_ENTRIES: usize = 200;
 const HALF_LIFE_DAYS: f64 = 14.0;
 const DAY_MS: f64 = 86_400_000.0;
+const SAVE_EVERY_MS: i64 = 30_000;
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Entry {
@@ -36,9 +37,11 @@ pub struct Entry {
 struct Store {
     path: String,
     entries: Vec<Entry>,
+    last_save: i64, // epoch ms; watch time is flushed to disk at most every SAVE_EVERY_MS
 }
 
-static STORE: Mutex<Store> = Mutex::new(Store { path: String::new(), entries: Vec::new() });
+static STORE: Mutex<Store> =
+    Mutex::new(Store { path: String::new(), entries: Vec::new(), last_save: 0 });
 
 fn lock() -> MutexGuard<'static, Store> {
     STORE.lock().unwrap_or_else(|e| e.into_inner())
@@ -114,6 +117,7 @@ pub fn record_play(mut incoming: Entry, now: i64) {
         ranked.truncate(MAX_ENTRIES);
         st.entries = ranked.into_iter().map(|(_, e)| e).collect();
     }
+    st.last_save = now;
     save(&st);
 }
 
@@ -123,7 +127,10 @@ pub fn add_watch(url: &str, delta_ms: i64, now: i64) {
         let e = &mut st.entries[i];
         e.watch_ms += delta_ms.max(0);
         e.last_played = now;
-        save(&st);
+        if now - st.last_save >= SAVE_EVERY_MS {
+            st.last_save = now;
+            save(&st);
+        }
     }
 }
 

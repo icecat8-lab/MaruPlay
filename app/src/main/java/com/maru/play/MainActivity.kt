@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun enterPip() {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         enterPictureInPictureMode(
             PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
         )

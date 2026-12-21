@@ -17,7 +17,8 @@ use tokio::time::timeout;
 /// library version does not know is skipped, and the stream probe drops clients whose
 /// streams YouTube rejects.
 const CLIENT_ORDER: [&str; 4] = ["android_vr", "ios", "tv", "vision_os"];
-const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+// Generous: the first call of a session also downloads and prepares YouTube's player script.
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(20);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 const FIREFOX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0";
@@ -131,9 +132,15 @@ fn bitrate(s: &Value) -> i64 {
         .unwrap_or_else(|| int(s, "bitrate", 0))
 }
 
+/// DRM-protected streams carry a URL but cannot be played.
+fn is_drm(s: &Value) -> bool {
+    s.get("drm_track_type").is_some_and(|v| !v.is_null())
+        || s.get("drm_systems").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
 /// Lower is better: H.264 plays everywhere, VP9 mostly, AV1 only on newer hardware.
 fn video_rank(s: &Value) -> u8 {
-    let mime = text(s, "mime").to_lowercase();
+    let mime = format!("{} {}", text(s, "mime"), text(s, "codec")).to_lowercase();
     if mime.contains("avc1") {
         0
     } else if mime.contains("vp9") || mime.contains("vp09") {
@@ -150,7 +157,7 @@ fn per_height(streams: Option<&Value>) -> Vec<(i64, String)> {
     let mut best: BTreeMap<i64, (u8, i64, String)> = BTreeMap::new();
     for s in streams.and_then(Value::as_array).into_iter().flatten() {
         let (url, height) = (text(s, "url"), int(s, "height", 0));
-        if url.is_empty() || height <= 0 {
+        if url.is_empty() || height <= 0 || is_drm(s) {
             continue;
         }
         let (rank, rate) = (video_rank(s), bitrate(s));
@@ -170,7 +177,7 @@ fn best_audio(streams: Option<&Value>) -> Option<String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|s| !text(s, "url").is_empty())
+        .filter(|s| !text(s, "url").is_empty() && !is_drm(s))
         .collect();
     let original = |s: &&Value| match s.get("track") {
         Some(t) if t.is_object() => {
@@ -341,7 +348,11 @@ async fn resolve_with(id: &str, client_name: &str) -> Result<Value, String> {
     let value = serde_json::to_value(&player).map_err(|e| e.to_string())?;
 
     let mut failures = Vec::new();
+    let mut hls_probed = false;
     for (mode, label) in [(Mode::Progressive, "mp4"), (Mode::Hls, "hls")] {
+        if mode == Mode::Hls && hls_probed {
+            continue; // the first candidate already was HLS-only
+        }
         let candidate = match describe(&value, id, mode) {
             Ok(c) => c,
             Err(e) => {
@@ -349,6 +360,8 @@ async fn resolve_with(id: &str, client_name: &str) -> Result<Value, String> {
                 continue;
             }
         };
+        hls_probed |= candidate.get("audio").is_none()
+            && candidate.get("muxed").and_then(Value::as_array).is_none_or(|m| m.is_empty());
         match probe(&candidate).await {
             Ok(()) => return Ok(candidate),
             Err(e) => failures.push(format!("{label} {e}")),

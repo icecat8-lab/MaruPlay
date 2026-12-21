@@ -39,7 +39,7 @@ jobs:
         run: cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
 
       - name: Show locked YouTube library revision
-        run: grep -A3 -E '^name = "(oxipipe|rquickjs-sys)"' rust/Cargo.lock
+        run: grep -A3 -E '^name = "(oxipipe|rquickjs-sys)"' rust/Cargo.lock || true
 
       # ---- Android app ----
       - uses: gradle/actions/setup-gradle@v5
@@ -49,10 +49,30 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
+      # Optional: sign with a persistent key (repo secrets) so builds update the installed app.
+      - name: Prepare signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/maruplay.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/maruplay.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Build release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
           name: MaruPlay-apk
           path: app/build/outputs/apk/release/*.apk
+
+      # Commit this file to pin the exact library versions of the Rust core.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cargo-lock
+          path: rust/Cargo.lock

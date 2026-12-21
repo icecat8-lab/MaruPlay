@@ -141,7 +141,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     url = canon,
                     duration = if (item.duration > 0) item.duration else r.duration
                 ) ?: VideoItem(canon, r.title, r.uploader, r.duration, -1, r.thumb)
-                withContext(Dispatchers.IO) { Core.recordPlay(entry) }
+                // A retry with the next client is the same play, not a new one.
+                if (skip == 0) withContext(Dispatchers.IO) { Core.recordPlay(entry) }
                 refreshTop()
                 launch(Dispatchers.IO) { Core.loadSegments(r.id) }
             } catch (e: CancellationException) {
@@ -186,8 +187,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearHistory() {
-        Core.clearHistory()
-        refreshTop()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { Core.clearHistory() }
+            refreshTop()
+        }
     }
 
     fun setAutoPip(on: Boolean) {
