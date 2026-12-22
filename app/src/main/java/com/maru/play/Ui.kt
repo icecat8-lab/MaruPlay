@@ -479,7 +479,7 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
                     Text("SponsorBlock (ข้ามช่วงโฆษณาในคลิป)", fontSize = 14.sp)
                 }
                 Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = vm.autoPip, onCheckedChange = { vm.setAutoPip(it) })
+                    Switch(checked = vm.autoPip, onCheckedChange = { vm.enableAutoPip(it) })
                     Spacer(Modifier.width(10.dp))
                     Text("ภาพในภาพอัตโนมัติเมื่อออกจากแอป (ปิด = เล่นเสียงต่อในแจ้งเตือน)", fontSize = 14.sp)
                 }

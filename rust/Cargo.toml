@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 jni = "0.21"
 # Upstream RustyPipe (0.11.4, Apr 2025) can no longer read YouTube's current player JS.
 # Oxipipe is a maintained fork with the same API (see the build log for the locked revision).
-rustypipe = { package = "oxipipe", git = "https://github.com/oxistream/oxipipe", branch = "main", default-features = false, features = ["rustls-tls-webpki-roots"] }
+rustypipe = { package = "oxipipe", git = "https://github.com/oxistream/oxipipe", rev = "fa60bebe505c02275dafcd4dfa08f5d2692a6f69", default-features = false, features = ["rustls-tls-webpki-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }

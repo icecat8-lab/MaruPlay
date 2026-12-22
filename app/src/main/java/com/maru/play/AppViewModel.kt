@@ -193,7 +193,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setAutoPip(on: Boolean) {
+    fun enableAutoPip(on: Boolean) {
         autoPip = on
         prefs.edit().putBoolean("auto_pip", on).apply()
     }
