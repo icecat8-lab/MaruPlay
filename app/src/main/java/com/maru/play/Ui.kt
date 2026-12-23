@@ -1,6 +1,7 @@
 package com.maru.play
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -408,6 +409,17 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
         }
     }
 
+    // "แนวนอน" locks landscape; "ตามเครื่อง" hands rotation back to the device.
+    val activity = view.context as? Activity
+    LaunchedEffect(vm.landscapeLock) {
+        activity?.requestedOrientation =
+            if (vm.landscapeLock) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+    DisposableEffect(Unit) {
+        onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
             if (full) Modifier.fillMaxSize()
@@ -427,7 +439,8 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
             if (!inPip) {
                 PlayerControls(
                     player, Modifier.fillMaxSize(),
-                    onMinimize = { vm.minimize() }, onPip = onPip
+                    onMinimize = { vm.minimize() }, onPip = onPip,
+                    landscapeLock = vm.landscapeLock, onToggleLandscape = { vm.toggleLandscape() }
                 )
             }
             if (vm.resolving) ResolvingIndicator(Modifier.align(Alignment.Center))
@@ -475,12 +488,30 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.weight(1f))
+                    OrientationToggle(vm.landscapeLock) { vm.toggleLandscape() }
                     IconButton(onClick = onPip) {
                         Icon(MaruIcons.Pip, "ภาพในภาพ", tint = Color.White, modifier = Modifier.size(24.dp))
                     }
                 }
             }
         }
+    }
+}
+
+/** One button, two states: "แนวนอน" (lock landscape) and "ตามเครื่อง" (follow the device). */
+@Composable
+fun OrientationToggle(landscapeLock: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            if (landscapeLock) MaruIcons.FullscreenExit else MaruIcons.Fullscreen, null,
+            tint = Color.White, modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(if (landscapeLock) "ตามเครื่อง" else "แนวนอน", fontSize = 13.sp, color = Color.White)
     }
 }
 
@@ -501,7 +532,10 @@ fun ResolvingIndicator(modifier: Modifier) {
 }
 
 @Composable
-fun PlayerControls(player: Player, modifier: Modifier, onMinimize: () -> Unit, onPip: () -> Unit) {
+fun PlayerControls(
+    player: Player, modifier: Modifier, onMinimize: () -> Unit, onPip: () -> Unit,
+    landscapeLock: Boolean, onToggleLandscape: () -> Unit
+) {
     var visible by remember { mutableStateOf(true) }
     var playing by remember { mutableStateOf(player.isPlaying) }
     var buffering by remember { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
@@ -587,10 +621,13 @@ fun PlayerControls(player: Player, modifier: Modifier, onMinimize: () -> Unit, o
                 }
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 12.dp)) {
                     val shown = if (dragging) (dragValue * dur).toLong() else pos
-                    Text(
-                        "${fmtDuration(shown / 1000)} / ${fmtDuration(dur / 1000)}",
-                        fontSize = 12.sp, color = Color.White
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${fmtDuration(shown / 1000)} / ${fmtDuration(dur / 1000)}",
+                            fontSize = 12.sp, color = Color.White, modifier = Modifier.weight(1f)
+                        )
+                        OrientationToggle(landscapeLock) { onToggleLandscape(); touch++ }
+                    }
                     Slider(
                         value = if (dragging) dragValue
                         else if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,

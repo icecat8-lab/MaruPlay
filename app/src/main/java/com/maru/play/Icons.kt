@@ -44,6 +44,12 @@ object MaruIcons {
     val Forward by lazy { vec("forward", "M12 6 L18 12 L12 18 M5 6 L11 12 L5 18" to false) }
     val Close by lazy { vec("close", "M6 6 L18 18 M18 6 L6 18" to false) }
     val ChevronDown by lazy { vec("chevron_down", "M5 9 L12 16 L19 9" to false) }
+    val Fullscreen by lazy {
+        vec("fullscreen", "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15" to false)
+    }
+    val FullscreenExit by lazy {
+        vec("fullscreen_exit", "M9 4 V9 H4 M15 4 V9 H20 M20 15 H15 V20 M4 15 H9 V20" to false)
+    }
     val Back by lazy { vec("back", "M20 12 H5 M11 5 L4 12 L11 19" to false) }
     val Pip by lazy {
         vec(

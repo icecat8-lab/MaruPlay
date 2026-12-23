@@ -38,6 +38,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // player
     var now by mutableStateOf<Resolved?>(null)
     var showPlayer by mutableStateOf(false)
+
+    /** true = player locked to landscape ("แนวนอน"); false = follows the device ("ตามเครื่อง"). */
+    var landscapeLock by mutableStateOf(false)
     var resolving by mutableStateOf(false)
     var height by mutableIntStateOf(0)
     var playError by mutableStateOf<String?>(null)
@@ -202,8 +205,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Hides the player; a video that is still being resolved is abandoned. */
+    fun toggleLandscape() {
+        landscapeLock = !landscapeLock
+    }
+
     fun minimize() {
         showPlayer = false
+        landscapeLock = false
         if (resolving) {
             openJob?.cancel()
             resolving = false
@@ -223,6 +231,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         nowUrl = null
         now = null
         showPlayer = false
+        landscapeLock = false
         refreshTop()
     }
 
