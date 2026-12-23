@@ -9,7 +9,7 @@ mod store;
 mod youtube;
 
 use jni::objects::{JObject, JString};
-use jni::sys::{jboolean, jint, jlong, jstring};
+use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
 use serde_json::{json, Value};
 use std::any::Any;
@@ -173,15 +173,6 @@ pub extern "system" fn Java_com_maru_play_Core_nativeLoadSegments(
 #[no_mangle]
 pub extern "system" fn Java_com_maru_play_Core_nativeClearSegments(_env: JNIEnv, _this: JObject) {
     guard((), sponsorblock::clear);
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_maru_play_Core_nativeSetSponsorBlock(
-    _env: JNIEnv,
-    _this: JObject,
-    enabled: jboolean,
-) {
-    guard((), || sponsorblock::set_enabled(enabled != 0));
 }
 
 #[no_mangle]

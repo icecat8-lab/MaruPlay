@@ -59,6 +59,14 @@ object PlayerHolder {
 
     val isPlaying: Boolean get() = player?.isPlaying == true
 
+    /** Blank state: playback stops and the media item (with its notification) is dropped. */
+    fun reset() {
+        player?.run {
+            stop()
+            clearMediaItems()
+        }
+    }
+
     /**
      * The picture is only decoded while the app is visible; in the background (or with the
      * screen off) the audio keeps playing and no video is downloaded or decoded.

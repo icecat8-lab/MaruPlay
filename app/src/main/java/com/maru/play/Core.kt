@@ -28,7 +28,6 @@ object Core {
     private external fun nativeResolve(input: String, skip: Int): String
     private external fun nativeLoadSegments(videoId: String)
     private external fun nativeClearSegments()
-    private external fun nativeSetSponsorBlock(enabled: Boolean)
     external fun nativeSkipTarget(posMs: Long): Long
 
     fun init(ctx: Context) = nativeInit(ctx.filesDir.absolutePath)
@@ -57,7 +56,6 @@ object Core {
     // ---- SponsorBlock
     fun loadSegments(videoId: String) = nativeLoadSegments(videoId)
     fun clearSegments() = nativeClearSegments()
-    fun setSponsorBlock(enabled: Boolean) = nativeSetSponsorBlock(enabled)
 
     // ---- history / ranking
     fun recordPlay(v: VideoItem) {

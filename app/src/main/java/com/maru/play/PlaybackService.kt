@@ -28,8 +28,11 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val p = session?.player
-        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
+        // Swiping the app away from the recents list resets everything: playback stops and
+        // the notification goes away.
+        PlayerHolder.reset()
+        Core.clearSegments()
+        stopSelf()
     }
 
     override fun onDestroy() {

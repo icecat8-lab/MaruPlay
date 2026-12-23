@@ -40,13 +40,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var showPlayer by mutableStateOf(false)
     var resolving by mutableStateOf(false)
     var height by mutableIntStateOf(0)
-    var sponsorBlock by mutableStateOf(true)
-
-    private val prefs = app.getSharedPreferences("maruplay", android.content.Context.MODE_PRIVATE)
-
-    /** Floating picture-in-picture window when leaving the app; off = background audio only. */
-    var autoPip by mutableStateOf(prefs.getBoolean("auto_pip", false))
-        private set
     var playError by mutableStateOf<String?>(null)
 
     private var nowUrl: String? = null
@@ -54,24 +47,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var lastUrl: String? = null
     private var lastItem: VideoItem? = null
     private var clientSkip = 0
+    private var hasPlayed = false // playback of the current video has started at least once
+    private var refreshed = false // the stream link was already refreshed for this video
+    private var networkRetries = 0
     private val controller: ListenableFuture<MediaController>
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
-            // YouTube rejected this client's stream URLs: resolve again with the next client.
+            val player = PlayerHolder.get(getApplication())
             val url = lastUrl
-            if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
-                url != null && clientSkip + 1 < Core.CLIENT_COUNT
-            ) {
-                open(url, lastItem, clientSkip + 1, PlayerHolder.get(getApplication()).currentPosition)
-                return
+            val badStatus = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+            when {
+                // The connection dropped (typically while the screen was off): carry on from
+                // the same position.
+                error.errorCode in NETWORK_ERRORS && networkRetries < 3 -> {
+                    networkRetries++
+                    player.prepare()
+                }
+                // After a long pause the stream link has simply expired: ask the same client
+                // for a fresh one first.
+                badStatus && url != null && hasPlayed && !refreshed -> {
+                    refreshed = true
+                    open(url, lastItem, clientSkip, player.currentPosition, retrying = true)
+                }
+                // YouTube rejected this client's stream URLs: resolve again with the next one.
+                badStatus && url != null && clientSkip + 1 < Core.CLIENT_COUNT ->
+                    open(url, lastItem, clientSkip + 1, player.currentPosition, retrying = true)
+                else -> playError = "เล่นไม่ได้ (${error.errorCodeName})" +
+                    (error.cause?.message?.let { ": $it" } ?: "")
             }
-            playError = "เล่นไม่ได้ (${error.errorCodeName})" +
-                (error.cause?.message?.let { ": $it" } ?: "")
         }
 
         override fun onPlaybackStateChanged(state: Int) {
-            if (state == Player.STATE_READY) playError = null
+            if (state == Player.STATE_READY) {
+                playError = null
+                networkRetries = 0
+                hasPlayed = true
+            }
         }
     }
 
@@ -79,6 +91,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
         controller = MediaController.Builder(app, token).buildAsync()
         PlayerHolder.get(app).addListener(playerListener)
+        restoreFromPlayer()
         refreshTop()
 
         // Count real watch time: every 5 s of actual playback is added to the Rust core.
@@ -93,6 +106,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    /** The player outlives the screen (background playback): show what it is still playing. */
+    private fun restoreFromPlayer() {
+        val p = PlayerHolder.get(getApplication())
+        val item = p.currentMediaItem ?: return
+        val active = p.isPlaying || (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING)
+        if (!active || item.mediaId.isEmpty()) return
+        val meta = item.mediaMetadata
+        now = Resolved(
+            id = item.mediaId,
+            title = meta.title?.toString().orEmpty(),
+            uploader = meta.artist?.toString().orEmpty(),
+            thumb = meta.artworkUri?.toString(),
+            duration = 0,
+            userAgent = "",
+            videoOnly = emptyList(),
+            muxed = emptyList(),
+            audio = null,
+            hls = null
+        )
+        nowUrl = "https://www.youtube.com/watch?v=${item.mediaId}"
+        lastUrl = nowUrl
     }
 
     fun refreshTop() {
@@ -119,10 +155,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun open(url: String, item: VideoItem? = null, skip: Int = 0, startMs: Long = 0) {
+    fun open(
+        url: String, item: VideoItem? = null, skip: Int = 0, startMs: Long = 0,
+        retrying: Boolean = false
+    ) {
         openJob?.cancel()
         lastUrl = url; lastItem = item; clientSkip = skip
-        showPlayer = true
+        if (!retrying) {
+            hasPlayed = false; refreshed = false; networkRetries = 0
+            showPlayer = true // an automatic retry must not pop the player screen up by itself
+        }
         resolving = true; playError = null
         openJob = viewModelScope.launch {
             try {
@@ -176,9 +218,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeNow() {
-        val p = PlayerHolder.get(getApplication())
-        p.stop()
-        p.clearMediaItems()
+        PlayerHolder.reset()
         Core.clearSegments()
         nowUrl = null
         now = null
@@ -193,19 +233,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun enableAutoPip(on: Boolean) {
-        autoPip = on
-        prefs.edit().putBoolean("auto_pip", on).apply()
-    }
-
-    fun toggleSponsorBlock(on: Boolean) {
-        sponsorBlock = on
-        Core.setSponsorBlock(on)
-    }
-
     override fun onCleared() {
         PlayerHolder.get(getApplication()).removeListener(playerListener)
         MediaController.releaseFuture(controller)
         super.onCleared()
+    }
+
+    private companion object {
+        /** Playback errors caused by a dropped connection, not by the stream itself. */
+        val NETWORK_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+        )
     }
 }

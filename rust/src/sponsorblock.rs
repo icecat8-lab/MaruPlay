@@ -5,13 +5,12 @@ use serde_json::Value;
 use std::sync::{Mutex, MutexGuard};
 
 struct State {
-    enabled: bool,
     current: String,
     segments: Vec<(i64, i64)>, // ms
 }
 
 static STATE: Mutex<State> =
-    Mutex::new(State { enabled: true, current: String::new(), segments: Vec::new() });
+    Mutex::new(State { current: String::new(), segments: Vec::new() });
 
 fn lock() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -66,16 +65,9 @@ pub fn clear() {
     st.segments.clear();
 }
 
-pub fn set_enabled(enabled: bool) {
-    lock().enabled = enabled;
-}
-
 /// End of the segment containing `pos_ms`, or -1 when playback should continue.
 pub fn skip_target(pos_ms: i64) -> i64 {
     let st = lock();
-    if !st.enabled {
-        return -1;
-    }
     st.segments
         .iter()
         .find(|(s, e)| pos_ms >= *s && pos_ms < *e - 400)
@@ -91,7 +83,6 @@ mod tests {
         let segs = parse(&serde_json::json!([{"segment": [10.0, 20.0], "category": "sponsor"}]));
         assert_eq!(segs, vec![(10_000, 20_000)]);
         let mut st = lock();
-        st.enabled = true;
         st.segments = segs;
         drop(st);
         assert_eq!(skip_target(12_000), 20_000);
