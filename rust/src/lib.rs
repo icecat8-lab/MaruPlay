@@ -9,7 +9,7 @@ mod store;
 mod youtube;
 
 use jni::objects::{JObject, JString};
-use jni::sys::{jint, jlong, jstring};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use serde_json::{json, Value};
 use std::any::Any;
@@ -104,6 +104,16 @@ pub extern "system" fn Java_com_maru_play_Core_nativeAddWatch(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_maru_play_Core_nativeRemove(
+    mut env: JNIEnv,
+    _this: JObject,
+    url: JString,
+) {
+    let url = read(&mut env, &url);
+    guard((), || store::remove(&url));
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_maru_play_Core_nativeTop(
     mut env: JNIEnv,
     _this: JObject,
@@ -152,10 +162,40 @@ pub extern "system" fn Java_com_maru_play_Core_nativeResolve(
     _this: JObject,
     input: JString,
     skip: jint,
+    fresh: jboolean,
 ) -> jstring {
     let input = read(&mut env, &input);
-    let out = guarded_envelope(|| youtube::resolve(&input, skip.max(0) as usize));
+    let out = guarded_envelope(|| youtube::resolve(&input, skip.max(0) as usize, fresh != 0));
     reply(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_maru_play_Core_nativeRecommend(
+    mut env: JNIEnv,
+    _this: JObject,
+    limit: jint,
+    now_ms: jlong,
+) -> jstring {
+    let out = guarded_envelope(|| youtube::recommend(limit.max(0) as usize, now_ms));
+    reply(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_maru_play_Core_nativeCachedRecommendations(
+    mut env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    let out = guard("[]".to_string(), youtube::cached_recommendations);
+    reply(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_maru_play_Core_nativeWarmUp(
+    _env: JNIEnv,
+    _this: JObject,
+    now_ms: jlong,
+) {
+    guard((), || youtube::warm_up(now_ms));
 }
 
 // ------------------------------------------------------------------ SponsorBlock

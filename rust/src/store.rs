@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 
 const MAX_ENTRIES: usize = 200;
@@ -151,6 +152,31 @@ pub fn recent(limit: usize) -> Vec<Entry> {
     v.sort_by(|a, b| b.last_played.cmp(&a.last_played));
     v.truncate(limit);
     v
+}
+
+pub fn remove(url: &str) {
+    let mut st = lock();
+    let before = st.entries.len();
+    st.entries.retain(|e| e.url != url);
+    if st.entries.len() != before {
+        save(&st);
+    }
+}
+
+/// The `n` most-watched videos: what the recommendations are built from.
+pub fn top_urls(n: usize, now: i64) -> Vec<String> {
+    top(n, now).into_iter().map(|e| e.url).collect()
+}
+
+/// Everything ever watched (recommendations only suggest new videos).
+pub fn known_urls() -> HashSet<String> {
+    lock().entries.iter().map(|e| e.url.clone()).collect()
+}
+
+/// A file next to the history file, in the app's private directory.
+pub fn data_path(name: &str) -> Option<std::path::PathBuf> {
+    let st = lock();
+    std::path::Path::new(&st.path).parent().map(|dir| dir.join(name))
 }
 
 pub fn clear() {

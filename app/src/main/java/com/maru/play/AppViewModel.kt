@@ -28,6 +28,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // home = most watched (ranked by the Rust core), library = recent history
     var top by mutableStateOf<List<VideoItem>>(emptyList())
     var history by mutableStateOf<List<VideoItem>>(emptyList())
+    var recs by mutableStateOf<List<VideoItem>>(emptyList())
 
     // search
     var query by mutableStateOf("")
@@ -39,14 +40,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var now by mutableStateOf<Resolved?>(null)
     var showPlayer by mutableStateOf(false)
 
-    /** true = player locked to landscape ("แนวนอน"); false = follows the device ("ตามเครื่อง"). */
-    var landscapeLock by mutableStateOf(false)
     var resolving by mutableStateOf(false)
     var height by mutableIntStateOf(0)
     var playError by mutableStateOf<String?>(null)
 
     private var nowUrl: String? = null
     private var openJob: Job? = null
+    private var recsAt = 0L
     private var lastUrl: String? = null
     private var lastItem: VideoItem? = null
     private var clientSkip = 0
@@ -96,6 +96,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         PlayerHolder.get(app).addListener(playerListener)
         restoreFromPlayer()
         refreshTop()
+        viewModelScope.launch {
+            // The last recommendations show at once; fresh ones replace them when they arrive.
+            recs = withContext(Dispatchers.IO) { Core.cachedRecommendations() }
+            refreshRecs()
+        }
 
         // Count real watch time: every 5 s of actual playback is added to the Rust core.
         viewModelScope.launch {
@@ -142,6 +147,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** New videos related to what is watched most; asked for at most every few minutes. */
+    private fun refreshRecs() {
+        val now = System.currentTimeMillis()
+        if (now - recsAt < RECS_EVERY_MS) return
+        recsAt = now
+        viewModelScope.launch {
+            val fresh = withContext(Dispatchers.IO) { runCatching { Core.recommend(30) }.getOrNull() }
+            if (!fresh.isNullOrEmpty()) recs = fresh
+        }
+    }
+
+    fun removeFromHistory(url: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { Core.remove(url) }
+            refreshTop()
+        }
+    }
+
     fun search() {
         val q = query.trim()
         if (q.isEmpty()) return
@@ -171,7 +194,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resolving = true; playError = null
         openJob = viewModelScope.launch {
             try {
-                val resolved = withContext(Dispatchers.IO) { Core.resolve(url, skip) }
+                val resolved = withContext(Dispatchers.IO) { Core.resolve(url, skip, fresh = retrying) }
                 val r = if (resolved.title.isEmpty() && item != null) {
                     resolved.copy(title = item.title, uploader = resolved.uploader.ifEmpty { item.uploader })
                 } else resolved
@@ -190,6 +213,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (skip == 0) withContext(Dispatchers.IO) { Core.recordPlay(entry) }
                 refreshTop()
                 launch(Dispatchers.IO) { Core.loadSegments(r.id) }
+                refreshRecs()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -205,13 +229,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Hides the player; a video that is still being resolved is abandoned. */
-    fun toggleLandscape() {
-        landscapeLock = !landscapeLock
-    }
-
     fun minimize() {
         showPlayer = false
-        landscapeLock = false
         if (resolving) {
             openJob?.cancel()
             resolving = false
@@ -231,7 +250,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         nowUrl = null
         now = null
         showPlayer = false
-        landscapeLock = false
         refreshTop()
     }
 
@@ -249,6 +267,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
+        const val RECS_EVERY_MS = 5 * 60_000L
+
         /** Playback errors caused by a dropped connection, not by the stream itself. */
         val NETWORK_ERRORS = setOf(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,

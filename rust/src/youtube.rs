@@ -4,12 +4,13 @@
 //! Kotlin stays small and stable whatever RustyPipe adds to its structs.
 
 use crate::net::{http, runtime};
+use crate::store;
 use rustypipe::client::{ClientType, RustyPipe};
 use rustypipe::model::VideoItem;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 /// Player clients to try, in order, by their serde name in `ClientType`. `android_vr` serves
@@ -20,6 +21,12 @@ const CLIENT_ORDER: [&str; 4] = ["android_vr", "ios", "tv", "vision_os"];
 // Generous: the first call of a session also downloads and prepares YouTube's player script.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(20);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
+const RELATED_TIMEOUT: Duration = Duration::from_secs(15);
+/// Stream links stay valid for hours; reusing a fresh one makes re-opening a video instant.
+const STREAM_TTL: Duration = Duration::from_secs(20 * 60);
+/// Recommendations are built from this many of the most-watched videos.
+const RECOMMENDATION_SEEDS: usize = 3;
+const RECOMMENDATIONS_FILE: &str = "recommendations.json";
 
 const FIREFOX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0";
 const ANDROID_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
@@ -338,6 +345,29 @@ async fn probe(resolved: &Value) -> Result<(), String> {
     }
 }
 
+fn locked<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn stream_cache() -> &'static Mutex<HashMap<String, (Instant, Value)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Value)>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Clients whose progressive streams YouTube rejected: HLS is tried first for them next time.
+fn hls_first_clients() -> &'static Mutex<HashSet<String>> {
+    static CLIENTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    CLIENTS.get_or_init(Default::default)
+}
+
+fn is_hls_only(candidate: &Value) -> bool {
+    candidate.get("audio").is_none()
+        && candidate
+            .get("muxed")
+            .and_then(Value::as_array)
+            .is_none_or(|m| m.is_empty())
+}
+
 async fn resolve_with(id: &str, client_name: &str) -> Result<Value, String> {
     let client_type: ClientType = serde_json::from_value(json!(client_name))
         .map_err(|_| "ไม่รองรับในเวอร์ชันนี้".to_string())?;
@@ -347,9 +377,15 @@ async fn resolve_with(id: &str, client_name: &str) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     let value = serde_json::to_value(&player).map_err(|e| e.to_string())?;
 
+    let hls_first = locked(hls_first_clients()).contains(client_name);
+    let modes = if hls_first {
+        [(Mode::Hls, "hls"), (Mode::Progressive, "mp4")]
+    } else {
+        [(Mode::Progressive, "mp4"), (Mode::Hls, "hls")]
+    };
     let mut failures = Vec::new();
     let mut hls_probed = false;
-    for (mode, label) in [(Mode::Progressive, "mp4"), (Mode::Hls, "hls")] {
+    for (mode, label) in modes {
         if mode == Mode::Hls && hls_probed {
             continue; // the first candidate already was HLS-only
         }
@@ -360,10 +396,14 @@ async fn resolve_with(id: &str, client_name: &str) -> Result<Value, String> {
                 continue;
             }
         };
-        hls_probed |= candidate.get("audio").is_none()
-            && candidate.get("muxed").and_then(Value::as_array).is_none_or(|m| m.is_empty());
+        hls_probed |= is_hls_only(&candidate);
         match probe(&candidate).await {
-            Ok(()) => return Ok(candidate),
+            Ok(()) => {
+                if mode == Mode::Hls && !hls_first {
+                    locked(hls_first_clients()).insert(client_name.to_string());
+                }
+                return Ok(candidate);
+            }
             Err(e) => failures.push(format!("{label} {e}")),
         }
     }
@@ -372,13 +412,28 @@ async fn resolve_with(id: &str, client_name: &str) -> Result<Value, String> {
 
 /// Tries the clients in order and returns the first one whose streams actually respond.
 /// `skip` drops that many clients from the front (the player calls again with `skip + 1`
-/// when YouTube rejects the streams of a client). Every step has a timeout.
-pub fn resolve(input: &str, skip: usize) -> Result<Value, String> {
+/// when YouTube rejects the streams of a client); `fresh` ignores the stream cache.
+/// Every step has a timeout.
+pub fn resolve(input: &str, skip: usize, fresh: bool) -> Result<Value, String> {
     let id = video_id(input).ok_or("ลิงก์ YouTube ไม่ถูกต้อง")?;
+    if !fresh && skip == 0 {
+        let hit = locked(stream_cache())
+            .get(&id)
+            .filter(|(at, _)| at.elapsed() < STREAM_TTL)
+            .map(|(_, v)| v.clone());
+        if let Some(v) = hit {
+            return Ok(v);
+        }
+    }
     let mut errors = Vec::new();
     for name in CLIENT_ORDER.into_iter().skip(skip) {
         match runtime().block_on(resolve_with(&id, name)) {
-            Ok(v) => return Ok(v),
+            Ok(v) => {
+                let mut cache = locked(stream_cache());
+                cache.retain(|_, (at, _)| at.elapsed() < STREAM_TTL);
+                cache.insert(id.clone(), (Instant::now(), v.clone()));
+                return Ok(v);
+            }
             Err(e) => errors.push(format!("{name}: {e}")),
         }
     }
@@ -386,6 +441,84 @@ pub fn resolve(input: &str, skip: usize) -> Result<Value, String> {
         errors.push("YouTube ปฏิเสธสตรีมของทุกไคลเอนต์".to_string());
     }
     Err(errors.join(" | "))
+}
+
+/// Prepares the video the user most likely opens first (client, YouTube session, player
+/// script, stream links) in the background, so it starts without waiting.
+pub fn warm_up(now: i64) {
+    if let Some(id) = store::top_urls(1, now).first().and_then(|u| video_id(u)) {
+        let _ = resolve(&id, 0, false);
+    }
+}
+
+// ------------------------------------------------------------------ recommendations
+
+/// Videos YouTube shows next to `id`: same topic and style.
+async fn related(id: &str) -> Result<Vec<Value>, String> {
+    let details = timeout(RELATED_TIMEOUT, client().query().video_details(id))
+        .await
+        .map_err(|_| "หมดเวลา".to_string())?
+        .map_err(|e| e.to_string())?;
+    let value = serde_json::to_value(&details).map_err(|e| e.to_string())?;
+    Ok(value
+        .get("recommended")
+        .and_then(|r| r.get("items"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(search_item)
+        .collect())
+}
+
+/// New videos related to the user's most-watched ones, so someone who mostly watches music
+/// is offered more music. Saved to disk so the home page can show them before the network
+/// answers.
+pub fn recommend(limit: usize, now: i64) -> Result<Value, String> {
+    let seeds: Vec<String> = store::top_urls(RECOMMENDATION_SEEDS, now)
+        .iter()
+        .filter_map(|u| video_id(u))
+        .collect();
+    let mut lists = Vec::new();
+    for id in &seeds {
+        // One failing seed must not hide the others.
+        if let Ok(items) = runtime().block_on(related(id)) {
+            lists.push(items);
+        }
+    }
+    if lists.is_empty() {
+        return if seeds.is_empty() {
+            Ok(Value::Array(Vec::new()))
+        } else {
+            Err("โหลดคำแนะนำไม่ได้".to_string())
+        };
+    }
+
+    // Take turns between the seeds so every kind of video the user watches is represented.
+    let mut seen = store::known_urls();
+    let mut out = Vec::new();
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    'fill: for i in 0..longest {
+        for list in &lists {
+            let Some(item) = list.get(i) else { continue };
+            if seen.insert(text(item, "url").to_string()) {
+                out.push(item.clone());
+                if out.len() >= limit {
+                    break 'fill;
+                }
+            }
+        }
+    }
+    let value = Value::Array(out);
+    if let Some(path) = store::data_path(RECOMMENDATIONS_FILE) {
+        let _ = std::fs::write(path, value.to_string());
+    }
+    Ok(value)
+}
+
+pub fn cached_recommendations() -> String {
+    store::data_path(RECOMMENDATIONS_FILE)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_else(|| "[]".to_string())
 }
 
 #[cfg(test)]

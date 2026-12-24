@@ -25,7 +25,11 @@ object Core {
     private external fun nativeRecent(limit: Int): String
     private external fun nativeClear()
     private external fun nativeSearch(query: String): String
-    private external fun nativeResolve(input: String, skip: Int): String
+    private external fun nativeResolve(input: String, skip: Int, fresh: Boolean): String
+    private external fun nativeRecommend(limit: Int, nowMs: Long): String
+    private external fun nativeCachedRecommendations(): String
+    private external fun nativeWarmUp(nowMs: Long)
+    private external fun nativeRemove(url: String)
     private external fun nativeLoadSegments(videoId: String)
     private external fun nativeClearSegments()
     external fun nativeSkipTarget(posMs: Long): Long
@@ -36,9 +40,12 @@ object Core {
     fun search(query: String): List<VideoItem> =
         items(unwrap(nativeSearch(query)).getJSONArray("ok")).distinctBy { it.url }
 
-    /** `skip` leaves out that many of the Rust core's YouTube clients (see CLIENT_COUNT). */
-    fun resolve(input: String, skip: Int = 0): Resolved {
-        val o = unwrap(nativeResolve(input, skip)).getJSONObject("ok")
+    /**
+     * `skip` leaves out that many of the Rust core's YouTube clients (see CLIENT_COUNT);
+     * `fresh` ignores streams resolved a moment ago.
+     */
+    fun resolve(input: String, skip: Int = 0, fresh: Boolean = false): Resolved {
+        val o = unwrap(nativeResolve(input, skip, fresh)).getJSONObject("ok")
         return Resolved(
             id = o.getString("id"),
             title = o.optString("title"),
@@ -52,6 +59,15 @@ object Core {
             hls = o.optString("hls").ifEmpty { null }
         )
     }
+
+    /** Prepares the user's favourite video in the background so it opens without waiting. */
+    fun warmUp() = nativeWarmUp(System.currentTimeMillis())
+
+    // ---- recommendations: new videos related to the most-watched ones
+    fun recommend(limit: Int): List<VideoItem> =
+        items(unwrap(nativeRecommend(limit, System.currentTimeMillis())).getJSONArray("ok"))
+
+    fun cachedRecommendations(): List<VideoItem> = items(JSONArray(nativeCachedRecommendations()))
 
     // ---- SponsorBlock
     fun loadSegments(videoId: String) = nativeLoadSegments(videoId)
@@ -73,6 +89,8 @@ object Core {
         items(JSONArray(nativeTop(limit, System.currentTimeMillis())))
 
     fun recent(limit: Int): List<VideoItem> = items(JSONArray(nativeRecent(limit)))
+
+    fun remove(url: String) = nativeRemove(url)
 
     fun clearHistory() = nativeClear()
 

@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
     private val inPip = mutableStateOf(false)
+    private val orientation by lazy { OrientationController(this) }
 
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -39,7 +40,9 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIntent(intent)
 
         setContent {
-            MaruTheme { AppRoot(vm, inPip.value) { enterPip() } }
+            MaruTheme {
+                AppRoot(vm, inPip.value, onPip = { enterPip() }, onRotate = { orientation.rotate() })
+            }
         }
     }
 
@@ -72,6 +75,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         PlayerHolder.setVideoEnabled(false)
+        orientation.stop()
     }
 
     override fun onUserLeaveHint() {

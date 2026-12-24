@@ -1,7 +1,8 @@
 package com.maru.play
 
 import android.app.Activity
-import android.content.pm.ActivityInfo
+import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -12,9 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,12 +53,12 @@ private val Brand = Color(0xFFFF3B5C)
 private val ChipBg = Color(0xFF272727)
 
 @Composable
-fun AppRoot(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
+fun AppRoot(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit, onRotate: () -> Unit) {
     BackHandler(enabled = vm.showPlayer && !inPip) { vm.minimize() }
     BackHandler(enabled = !vm.showPlayer && vm.tab != 0) { vm.tab = 0 }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (!inPip) MainShell(vm)
-        if (vm.showPlayer) PlayerScreen(vm, inPip, onPip)
+        if (vm.showPlayer) PlayerScreen(vm, inPip, onPip, onRotate)
     }
 }
 
@@ -111,22 +110,20 @@ fun BrandBar(onSearch: (() -> Unit)? = null) {
 
 // ---------------------------------------------------------------- tabs
 
+private const val TOP_ON_HOME = 5
+
 @Composable
 fun HomeTab(vm: AppViewModel) {
     LaunchedEffect(vm.showPlayer) { vm.refreshTop() }
     Column(Modifier.fillMaxSize()) {
         BrandBar { vm.tab = 1 }
-        Text(
-            "ดูบ่อยที่สุดของคุณ", fontSize = 18.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)
-        )
         if (vm.top.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("ยังไม่มีวิดีโอที่ดู", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "ค้นหาแล้วเริ่มดู หน้านี้จะเรียงวิดีโอที่คุณดูบ่อยที่สุดให้เอง และเปลี่ยนไปตามการใช้งาน",
+                        "ค้นหาแล้วเริ่มดู หน้านี้จะเรียงวิดีโอที่คุณดูบ่อยที่สุดให้เอง และแนะนำวิดีโอแนวเดียวกัน",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
@@ -135,9 +132,28 @@ fun HomeTab(vm: AppViewModel) {
                 }
             }
         } else {
-            FeedList(vm.top, false, null, {}, vm)
+            LazyColumn(Modifier.fillMaxSize()) {
+                item { SectionTitle("ดูบ่อยที่สุดของคุณ") }
+                items(vm.top.take(TOP_ON_HOME), key = { "top" + it.url }) { v ->
+                    VideoCard(v, { vm.removeFromHistory(v.url) }) { vm.open(v.url, v) }
+                }
+                if (vm.recs.isNotEmpty()) {
+                    item { SectionTitle("แนะนำสำหรับคุณ") }
+                    items(vm.recs, key = { "rec" + it.url }) { v ->
+                        VideoCard(v, null) { vm.open(v.url, v) }
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
+    )
 }
 
 @Composable
@@ -201,7 +217,11 @@ fun FeedList(
 ) {
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize()) {
-            items(items, key = { it.url }) { v -> VideoCard(v) { vm.open(v.url, v) } }
+            items(items, key = { it.url }) { v ->
+                VideoCard(v, if (v.plays > 0) ({ vm.removeFromHistory(v.url) }) else null) {
+                    vm.open(v.url, v)
+                }
+            }
         }
         if (loading && items.isEmpty()) {
             CircularProgressIndicator(Modifier.align(Alignment.Center), color = Brand)
@@ -220,7 +240,9 @@ fun FeedList(
 }
 
 @Composable
-fun VideoCard(v: VideoItem, onClick: () -> Unit) {
+fun VideoCard(v: VideoItem, onRemove: (() -> Unit)?, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(bottom = 18.dp)) {
         Box {
             AsyncImage(
@@ -272,10 +294,23 @@ fun VideoCard(v: VideoItem, onClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Icon(
-                MaruIcons.More, null, tint = Color.White,
-                modifier = Modifier.padding(top = 2.dp, end = 8.dp).size(22.dp)
-            )
+            Box {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) {
+                    Icon(MaruIcons.More, "เมนู", tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("แชร์ลิงก์") },
+                        onClick = { menu = false; shareLink(ctx, v) }
+                    )
+                    if (onRemove != null) {
+                        DropdownMenuItem(
+                            text = { Text("ลบออกจากประวัติ") },
+                            onClick = { menu = false; onRemove() }
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -379,7 +414,7 @@ fun MiniBar(vm: AppViewModel) {
 // ---------------------------------------------------------------- player
 
 @Composable
-fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
+fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit, onRotate: () -> Unit) {
     val ctx = LocalContext.current
     val player = remember { PlayerHolder.get(ctx) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -409,17 +444,6 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
         }
     }
 
-    // "แนวนอน" locks landscape; "ตามเครื่อง" hands rotation back to the device.
-    val activity = view.context as? Activity
-    LaunchedEffect(vm.landscapeLock) {
-        activity?.requestedOrientation =
-            if (vm.landscapeLock) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    }
-    DisposableEffect(Unit) {
-        onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-    }
-
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
             if (full) Modifier.fillMaxSize()
@@ -439,11 +463,10 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
             if (!inPip) {
                 PlayerControls(
                     player, Modifier.fillMaxSize(),
-                    onMinimize = { vm.minimize() }, onPip = onPip,
-                    landscapeLock = vm.landscapeLock, onToggleLandscape = { vm.toggleLandscape() }
+                    onMinimize = { vm.minimize() }, onPip = onPip, onRotate = onRotate
                 )
             }
-            if (vm.resolving) ResolvingIndicator(Modifier.align(Alignment.Center))
+            if (vm.resolving) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Brand)
             val failure = vm.playError
             if (failure != null && !vm.resolving) {
                 Column(
@@ -488,7 +511,7 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    OrientationToggle(vm.landscapeLock) { vm.toggleLandscape() }
+                    RotateButton(onRotate)
                     IconButton(onClick = onPip) {
                         Icon(MaruIcons.Pip, "ภาพในภาพ", tint = Color.White, modifier = Modifier.size(24.dp))
                     }
@@ -498,43 +521,31 @@ fun PlayerScreen(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit) {
     }
 }
 
-/** One button, two states: "แนวนอน" (lock landscape) and "ตามเครื่อง" (follow the device). */
+/** Forces the other orientation; otherwise the app follows the device. Icon only. */
 @Composable
-fun OrientationToggle(landscapeLock: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+fun RotateButton(onClick: () -> Unit) {
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    IconButton(onClick = onClick) {
         Icon(
-            if (landscapeLock) MaruIcons.FullscreenExit else MaruIcons.Fullscreen, null,
-            tint = Color.White, modifier = Modifier.size(20.dp)
+            if (landscape) MaruIcons.Portrait else MaruIcons.Landscape,
+            if (landscape) "แนวตั้ง" else "แนวนอน",
+            tint = Color.White, modifier = Modifier.size(24.dp)
         )
-        Spacer(Modifier.width(6.dp))
-        Text(if (landscapeLock) "ตามเครื่อง" else "แนวนอน", fontSize = 13.sp, color = Color.White)
     }
 }
 
-@Composable
-fun ResolvingIndicator(modifier: Modifier) {
-    var seconds by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000)
-            seconds++
-        }
-    }
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        CircularProgressIndicator(color = Brand)
-        Spacer(Modifier.height(10.dp))
-        Text("กำลังดึงสตรีมจาก YouTube… ${seconds}s", fontSize = 13.sp, color = Color.White)
-    }
+private fun shareLink(ctx: Context, v: VideoItem) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_SUBJECT, v.title)
+        .putExtra(Intent.EXTRA_TEXT, v.url)
+    ctx.startActivity(Intent.createChooser(send, null))
 }
 
 @Composable
 fun PlayerControls(
     player: Player, modifier: Modifier, onMinimize: () -> Unit, onPip: () -> Unit,
-    landscapeLock: Boolean, onToggleLandscape: () -> Unit
+    onRotate: () -> Unit
 ) {
     var visible by remember { mutableStateOf(true) }
     var playing by remember { mutableStateOf(player.isPlaying) }
@@ -626,7 +637,7 @@ fun PlayerControls(
                             "${fmtDuration(shown / 1000)} / ${fmtDuration(dur / 1000)}",
                             fontSize = 12.sp, color = Color.White, modifier = Modifier.weight(1f)
                         )
-                        OrientationToggle(landscapeLock) { onToggleLandscape(); touch++ }
+                        RotateButton { onRotate(); touch++ }
                     }
                     Slider(
                         value = if (dragging) dragValue
