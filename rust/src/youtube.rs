@@ -24,8 +24,10 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
 const RELATED_TIMEOUT: Duration = Duration::from_secs(15);
 /// Stream links stay valid for hours; reusing a fresh one makes re-opening a video instant.
 const STREAM_TTL: Duration = Duration::from_secs(20 * 60);
-/// Recommendations are built from this many of the most-watched videos.
+/// Recommendations are built from this many of the most-watched videos...
 const RECOMMENDATION_SEEDS: usize = 3;
+/// ...and from this many of the most frequent searches.
+const RECOMMENDATION_QUERIES: usize = 2;
 const RECOMMENDATIONS_FILE: &str = "recommendations.json";
 
 const FIREFOX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0";
@@ -113,21 +115,24 @@ fn search_item(v: &Value) -> Option<Value> {
     }))
 }
 
-pub fn search(query: &str) -> Result<Value, String> {
+async fn search_items(query: &str) -> Result<Vec<Value>, String> {
     let rp = client();
-    // `timeout` must be created inside the runtime, hence the async block.
-    let result = runtime()
-        .block_on(async { timeout(SEARCH_TIMEOUT, rp.query().search::<VideoItem, _>(query)).await })
+    // `timeout` must be created inside the runtime, hence the async fn.
+    let result = timeout(SEARCH_TIMEOUT, rp.query().search::<VideoItem, _>(query))
+        .await
         .map_err(|_| "ค้นหาช้าเกินไป ลองใหม่อีกครั้ง".to_string())?
         .map_err(|e| e.to_string())?;
-    let items = result
+    Ok(result
         .items
         .items
         .iter()
         .filter_map(|item| serde_json::to_value(item).ok())
         .filter_map(|v| search_item(&v))
-        .collect();
-    Ok(Value::Array(items))
+        .collect())
+}
+
+pub fn search(query: &str) -> Result<Value, String> {
+    runtime().block_on(search_items(query)).map(Value::Array)
 }
 
 // ------------------------------------------------------------------ stream selection
@@ -470,30 +475,37 @@ async fn related(id: &str) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-/// New videos related to the user's most-watched ones, so someone who mostly watches music
-/// is offered more music. Saved to disk so the home page can show them before the network
-/// answers.
+/// New videos in the style of what the user watches and searches most: videos related to the
+/// most-watched ones plus results of the most frequent searches, so someone who mostly listens
+/// to music is offered more music. Saved to disk so the home page can show them before the
+/// network answers.
 pub fn recommend(limit: usize, now: i64) -> Result<Value, String> {
     let seeds: Vec<String> = store::top_urls(RECOMMENDATION_SEEDS, now)
         .iter()
         .filter_map(|u| video_id(u))
         .collect();
+    let queries = store::top_searches(RECOMMENDATION_QUERIES, now);
+    if seeds.is_empty() && queries.is_empty() {
+        return Ok(Value::Array(Vec::new()));
+    }
+
+    // One failing source must not hide the others.
     let mut lists = Vec::new();
     for id in &seeds {
-        // One failing seed must not hide the others.
         if let Ok(items) = runtime().block_on(related(id)) {
             lists.push(items);
         }
     }
+    for query in &queries {
+        if let Ok(items) = runtime().block_on(search_items(query)) {
+            lists.push(items);
+        }
+    }
     if lists.is_empty() {
-        return if seeds.is_empty() {
-            Ok(Value::Array(Vec::new()))
-        } else {
-            Err("โหลดคำแนะนำไม่ได้".to_string())
-        };
+        return Err("โหลดคำแนะนำไม่ได้".to_string());
     }
 
-    // Take turns between the seeds so every kind of video the user watches is represented.
+    // Take turns between the sources so every kind of video the user likes is represented.
     let mut seen = store::known_urls();
     let mut out = Vec::new();
     let longest = lists.iter().map(Vec::len).max().unwrap_or(0);

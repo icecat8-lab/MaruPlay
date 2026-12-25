@@ -29,9 +29,6 @@ object MaruIcons {
         return b.build()
     }
 
-    val Home by lazy {
-        vec("home", "M4 11 L12 4 L20 11 M6 9.5 V20 H10 V14 H14 V20 H18 V9.5" to false)
-    }
     val Search by lazy {
         vec("search", "M17 10.5 A6.5 6.5 0 1 1 4 10.5 A6.5 6.5 0 1 1 17 10.5 M15.5 15.5 L21 21" to false)
     }

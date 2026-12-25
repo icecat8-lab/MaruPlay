@@ -22,15 +22,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
-    // navigation: 0 = home, 1 = search, 2 = library
-    var tab by mutableIntStateOf(0)
-
-    // home = most watched (ranked by the Rust core), library = recent history
+    // home = most watched (ranked by the Rust core) and recommendations
     var top by mutableStateOf<List<VideoItem>>(emptyList())
-    var history by mutableStateOf<List<VideoItem>>(emptyList())
     var recs by mutableStateOf<List<VideoItem>>(emptyList())
 
     // search
+    /** true while the results of a search replace the home feed. */
+    var searchActive by mutableStateOf(false)
+    var searches by mutableStateOf<List<String>>(emptyList())
     var query by mutableStateOf("")
     var results by mutableStateOf<List<VideoItem>>(emptyList())
     var loading by mutableStateOf(false)
@@ -97,6 +96,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         restoreFromPlayer()
         refreshTop()
         viewModelScope.launch {
+            searches = withContext(Dispatchers.IO) { Core.recentSearches(SEARCHES_SHOWN) }
+        }
+        viewModelScope.launch {
             // The last recommendations show at once; fresh ones replace them when they arrive.
             recs = withContext(Dispatchers.IO) { Core.cachedRecommendations() }
             refreshRecs()
@@ -140,11 +142,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshTop() {
-        viewModelScope.launch {
-            val (t, h) = withContext(Dispatchers.IO) { Core.top(50) to Core.recent(100) }
-            top = t
-            history = h
-        }
+        viewModelScope.launch { top = withContext(Dispatchers.IO) { Core.top(50) } }
     }
 
     /** New videos related to what is watched most; asked for at most every few minutes. */
@@ -165,20 +163,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun onQueryChange(text: String) {
+        query = text
+        if (text.isEmpty()) clearSearch()
+    }
+
+    fun clearSearch() {
+        query = ""
+        searchActive = false
+        results = emptyList()
+        error = null
+    }
+
+    fun removeSearch(text: String) {
+        viewModelScope.launch {
+            searches = withContext(Dispatchers.IO) {
+                Core.removeSearch(text)
+                Core.recentSearches(SEARCHES_SHOWN)
+            }
+        }
+    }
+
     fun search() {
         val q = query.trim()
         if (q.isEmpty()) return
         if (q.startsWith("http")) { open(q); return }
-        loading = true; error = null
+        searchActive = true
+        loading = true; error = null; results = emptyList()
+        viewModelScope.launch {
+            searches = withContext(Dispatchers.IO) {
+                Core.recordSearch(q)
+                Core.recentSearches(SEARCHES_SHOWN)
+            }
+        }
         viewModelScope.launch {
             try {
                 results = withContext(Dispatchers.IO) { Core.search(q) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = "ค้นหาไม่สำเร็จ: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 loading = false
             }
         }
+        refreshRecs()
     }
 
     fun open(
@@ -253,13 +282,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshTop()
     }
 
-    fun clearHistory() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { Core.clearHistory() }
-            refreshTop()
-        }
-    }
-
     override fun onCleared() {
         PlayerHolder.get(getApplication()).removeListener(playerListener)
         MediaController.releaseFuture(controller)
@@ -268,6 +290,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val RECS_EVERY_MS = 5 * 60_000L
+        const val SEARCHES_SHOWN = 30
 
         /** Playback errors caused by a dropped connection, not by the stream itself. */
         val NETWORK_ERRORS = setOf(

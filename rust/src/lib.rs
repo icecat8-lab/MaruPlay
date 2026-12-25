@@ -114,6 +114,40 @@ pub extern "system" fn Java_com_maru_play_Core_nativeRemove(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_maru_play_Core_nativeRecordSearch(
+    mut env: JNIEnv,
+    _this: JObject,
+    query: JString,
+    now_ms: jlong,
+) {
+    let query = read(&mut env, &query);
+    guard((), || store::record_search(&query, now_ms));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_maru_play_Core_nativeSearches(
+    mut env: JNIEnv,
+    _this: JObject,
+    limit: jint,
+) -> jstring {
+    let out = guard("[]".to_string(), || {
+        serde_json::to_string(&store::recent_searches(limit.max(0) as usize))
+            .unwrap_or_else(|_| "[]".to_string())
+    });
+    reply(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_maru_play_Core_nativeRemoveSearch(
+    mut env: JNIEnv,
+    _this: JObject,
+    query: JString,
+) {
+    let query = read(&mut env, &query);
+    guard((), || store::remove_search(&query));
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_maru_play_Core_nativeTop(
     mut env: JNIEnv,
     _this: JObject,
@@ -124,23 +158,6 @@ pub extern "system" fn Java_com_maru_play_Core_nativeTop(
         entries_json(store::top(limit.max(0) as usize, now_ms))
     });
     reply(&mut env, out)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_maru_play_Core_nativeRecent(
-    mut env: JNIEnv,
-    _this: JObject,
-    limit: jint,
-) -> jstring {
-    let out = guard("[]".to_string(), || {
-        entries_json(store::recent(limit.max(0) as usize))
-    });
-    reply(&mut env, out)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_maru_play_Core_nativeClear(_env: JNIEnv, _this: JObject) {
-    guard((), store::clear);
 }
 
 // ------------------------------------------------------------------ YouTube

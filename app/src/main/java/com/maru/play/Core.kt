@@ -22,8 +22,9 @@ object Core {
     private external fun nativeRecordPlay(entryJson: String, nowMs: Long)
     private external fun nativeAddWatch(url: String, deltaMs: Long, nowMs: Long)
     private external fun nativeTop(limit: Int, nowMs: Long): String
-    private external fun nativeRecent(limit: Int): String
-    private external fun nativeClear()
+    private external fun nativeRecordSearch(query: String, nowMs: Long)
+    private external fun nativeSearches(limit: Int): String
+    private external fun nativeRemoveSearch(query: String)
     private external fun nativeSearch(query: String): String
     private external fun nativeResolve(input: String, skip: Int, fresh: Boolean): String
     private external fun nativeRecommend(limit: Int, nowMs: Long): String
@@ -88,11 +89,18 @@ object Core {
     fun top(limit: Int): List<VideoItem> =
         items(JSONArray(nativeTop(limit, System.currentTimeMillis())))
 
-    fun recent(limit: Int): List<VideoItem> = items(JSONArray(nativeRecent(limit)))
-
     fun remove(url: String) = nativeRemove(url)
 
-    fun clearHistory() = nativeClear()
+    // ---- search history
+    fun recordSearch(query: String) = nativeRecordSearch(query, System.currentTimeMillis())
+
+    /** Most recent first. */
+    fun recentSearches(limit: Int): List<String> {
+        val a = JSONArray(nativeSearches(limit))
+        return List(a.length()) { a.getString(it) }
+    }
+
+    fun removeSearch(query: String) = nativeRemoveSearch(query)
 
     // ---- parsing
     private fun unwrap(json: String): JSONObject {

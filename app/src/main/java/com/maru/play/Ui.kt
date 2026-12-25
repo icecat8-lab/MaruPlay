@@ -25,14 +25,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -55,7 +53,7 @@ private val ChipBg = Color(0xFF272727)
 @Composable
 fun AppRoot(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit, onRotate: () -> Unit) {
     BackHandler(enabled = vm.showPlayer && !inPip) { vm.minimize() }
-    BackHandler(enabled = !vm.showPlayer && vm.tab != 0) { vm.tab = 0 }
+    BackHandler(enabled = !vm.showPlayer && vm.searchActive) { vm.clearSearch() }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (!inPip) MainShell(vm)
         if (vm.showPlayer) PlayerScreen(vm, inPip, onPip, onRotate)
@@ -64,85 +62,109 @@ fun AppRoot(vm: AppViewModel, inPip: Boolean, onPip: () -> Unit, onRotate: () ->
 
 @Composable
 fun MainShell(vm: AppViewModel) {
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    val focus = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    // Searching drops focus, which closes the keyboard at once.
+    val submit: () -> Unit = {
+        vm.search()
+        focus.clearFocus()
+    }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        SearchBar(vm, submit) { focused = it }
         Box(Modifier.weight(1f)) {
-            when (vm.tab) {
-                0 -> HomeTab(vm)
-                1 -> SearchTab(vm)
-                else -> LibraryTab(vm)
+            when {
+                focused -> Suggestions(vm) { vm.query = it; submit() }
+                vm.searchActive -> FeedList(vm.results, vm.loading, vm.error, { vm.search() }, vm)
+                else -> HomeFeed(vm)
             }
         }
         if (!vm.showPlayer && vm.now != null) MiniBar(vm)
-        BottomBar(vm)
-    }
-}
-
-// ---------------------------------------------------------------- top bar
-
-@Composable
-fun LogoMark() {
-    Box(
-        Modifier.size(40.dp, 28.dp).clip(RoundedCornerShape(8.dp))
-            .background(Brush.horizontalGradient(listOf(Brand, Color(0xFFFF7A45)))),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(MaruIcons.Play, null, tint = Color.White, modifier = Modifier.size(18.dp))
     }
 }
 
 @Composable
-fun BrandBar(onSearch: (() -> Unit)? = null) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        LogoMark()
-        Spacer(Modifier.width(8.dp))
-        Text("MaruPlay", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Spacer(Modifier.weight(1f))
-        if (onSearch != null) {
-            IconButton(onClick = onSearch) {
-                Icon(MaruIcons.Search, "ค้นหา", tint = Color.White, modifier = Modifier.size(26.dp))
+private fun SearchBar(vm: AppViewModel, onSubmit: () -> Unit, onFocus: (Boolean) -> Unit) {
+    OutlinedTextField(
+        value = vm.query,
+        onValueChange = { vm.onQueryChange(it) },
+        modifier = Modifier.fillMaxWidth().padding(12.dp).onFocusChanged { onFocus(it.isFocused) },
+        singleLine = true,
+        shape = RoundedCornerShape(28.dp),
+        placeholder = { Text("ค้นหา หรือวางลิงก์ YouTube") },
+        leadingIcon = {
+            if (vm.searchActive) {
+                IconButton(onClick = { vm.clearSearch() }) {
+                    Icon(MaruIcons.Back, "กลับ", modifier = Modifier.size(22.dp))
+                }
+            } else {
+                Icon(MaruIcons.Search, null, modifier = Modifier.size(22.dp))
+            }
+        },
+        trailingIcon = {
+            if (vm.query.isNotEmpty()) {
+                IconButton(onClick = { vm.clearSearch() }) {
+                    Icon(MaruIcons.Close, "ล้าง", modifier = Modifier.size(20.dp))
+                }
+            }
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSubmit() })
+    )
+}
+
+/** Search history, shown while the search field is focused; narrows down as you type. */
+@Composable
+private fun Suggestions(vm: AppViewModel, onPick: (String) -> Unit) {
+    val typed = vm.query.trim()
+    val shown = vm.searches.filter { typed.isEmpty() || it.contains(typed, ignoreCase = true) }
+    val grey = Color(0xFF9A9A9A)
+    LazyColumn(Modifier.fillMaxSize()) {
+        items(shown, key = { it }) { text ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onPick(text) }.padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(MaruIcons.History, null, tint = grey, modifier = Modifier.size(22.dp))
+                Text(
+                    text, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp,
+                    modifier = Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 14.dp)
+                )
+                IconButton(onClick = { vm.removeSearch(text) }) {
+                    Icon(MaruIcons.Close, "ลบ", tint = grey, modifier = Modifier.size(18.dp))
+                }
             }
         }
     }
 }
 
-// ---------------------------------------------------------------- tabs
-
 private const val TOP_ON_HOME = 5
 
+/** What the user watches most, then new videos in the same style (from watching and searching). */
 @Composable
-fun HomeTab(vm: AppViewModel) {
+private fun HomeFeed(vm: AppViewModel) {
     LaunchedEffect(vm.showPlayer) { vm.refreshTop() }
-    Column(Modifier.fillMaxSize()) {
-        BrandBar { vm.tab = 1 }
-        if (vm.top.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("ยังไม่มีวิดีโอที่ดู", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "ค้นหาแล้วเริ่มดู หน้านี้จะเรียงวิดีโอที่คุณดูบ่อยที่สุดให้เอง และแนะนำวิดีโอแนวเดียวกัน",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Button(onClick = { vm.tab = 1 }) { Text("ไปค้นหา") }
-                }
+    if (vm.top.isEmpty() && vm.recs.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text(
+                "ค้นหาหรือดูเพลงและวิดีโอที่ชอบ หน้านี้จะแนะนำแนวที่คุณดูและค้นหาบ่อย",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (vm.top.isNotEmpty()) {
+            item { SectionTitle("ดูบ่อยที่สุดของคุณ") }
+            items(vm.top.take(TOP_ON_HOME), key = { "top" + it.url }) { v ->
+                VideoCard(v, { vm.removeFromHistory(v.url) }) { vm.open(v.url, v) }
             }
-        } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                item { SectionTitle("ดูบ่อยที่สุดของคุณ") }
-                items(vm.top.take(TOP_ON_HOME), key = { "top" + it.url }) { v ->
-                    VideoCard(v, { vm.removeFromHistory(v.url) }) { vm.open(v.url, v) }
-                }
-                if (vm.recs.isNotEmpty()) {
-                    item { SectionTitle("แนะนำสำหรับคุณ") }
-                    items(vm.recs, key = { "rec" + it.url }) { v ->
-                        VideoCard(v, null) { vm.open(v.url, v) }
-                    }
-                }
+        }
+        if (vm.recs.isNotEmpty()) {
+            item { SectionTitle("แนะนำสำหรับคุณ") }
+            items(vm.recs, key = { "rec" + it.url }) { v ->
+                VideoCard(v, null) { vm.open(v.url, v) }
             }
         }
     }
@@ -156,59 +178,7 @@ private fun SectionTitle(text: String) {
     )
 }
 
-@Composable
-fun SearchTab(vm: AppViewModel) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (vm.results.isEmpty()) focus.requestFocus() }
-    Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = vm.query,
-            onValueChange = { vm.query = it },
-            modifier = Modifier.fillMaxWidth().padding(12.dp).focusRequester(focus),
-            singleLine = true,
-            shape = RoundedCornerShape(28.dp),
-            placeholder = { Text("ค้นหา หรือวางลิงก์ YouTube") },
-            leadingIcon = {
-                Icon(MaruIcons.Search, null, modifier = Modifier.size(22.dp))
-            },
-            trailingIcon = {
-                if (vm.query.isNotEmpty()) {
-                    IconButton(onClick = { vm.query = "" }) {
-                        Icon(MaruIcons.Close, "ล้าง", modifier = Modifier.size(20.dp))
-                    }
-                }
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { vm.search() })
-        )
-        FeedList(vm.results, vm.loading, vm.error, { vm.search() }, vm)
-    }
-}
-
-@Composable
-fun LibraryTab(vm: AppViewModel) {
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "ประวัติการดู", fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            if (vm.history.isNotEmpty()) {
-                TextButton(onClick = { vm.clearHistory() }) { Text("ล้างทั้งหมด") }
-            }
-        }
-        if (vm.history.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("ยังไม่มีประวัติการดู", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            FeedList(vm.history, false, null, {}, vm)
-        }
-    }
-}
+// ---------------------------------------------------------------- video list and card
 
 @Composable
 fun FeedList(
@@ -315,38 +285,7 @@ fun VideoCard(v: VideoItem, onRemove: (() -> Unit)?, onClick: () -> Unit) {
     }
 }
 
-// ---------------------------------------------------------------- bottom bar + mini player
-
-@Composable
-fun BottomBar(vm: AppViewModel) {
-    Row(
-        Modifier.fillMaxWidth().background(Color.Black).navigationBarsPadding()
-            .padding(top = 8.dp, bottom = 6.dp)
-    ) {
-        NavItem(MaruIcons.Home, "หน้าแรก", vm.tab == 0) { vm.tab = 0 }
-        NavItem(MaruIcons.Search, "ค้นหา", vm.tab == 1) { vm.tab = 1 }
-        NavItem(MaruIcons.History, "ประวัติ", vm.tab == 2) { vm.tab = 2 }
-    }
-}
-
-@Composable
-fun RowScope.NavItem(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
-    val tint = if (selected) Color.White else Color(0xFF9A9A9A)
-    Column(
-        Modifier.weight(1f).clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null, onClick = onClick
-        ),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(icon, label, tint = tint, modifier = Modifier.size(26.dp))
-        Spacer(Modifier.height(2.dp))
-        Text(
-            label, fontSize = 11.sp, color = tint,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-        )
-    }
-}
+// ---------------------------------------------------------------- mini player
 
 @Composable
 fun MiniBar(vm: AppViewModel) {
